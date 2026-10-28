@@ -65,6 +65,11 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 // Chapter：目录项，不持久化完整目录。
 {id: "chapter-1", title: "Chapter 1", order: 1,
  group: {id: "main", title: "Main story"}} // group 可省略，仅一层
+// getChapters 必须按 order 升序返回，包括跨分页；order 为有限数值。
+// 相同 order 的章节维持稳定顺序；同一漫画内 chapter.id 唯一且稳定。
+// 第一页首项就是「开始阅读」的首章；分组不改变全局阅读顺序。
+// nextCursor 不得重复，空页必须结束分页。应用可按需加载后续目录。
+// 应用倒序展示前会补齐目录，不改变 getChapters 的升序契约。
 
 // ReadingChapter：先返回完整页面顺序；数组长度即页数，必须大于 0。
 {title: "Chapter 1", pages: [
@@ -187,7 +192,7 @@ throw new oho.Error("requestFailed", "Website-specific failure"); // 普通失�
 - 总等待超时关闭 runtime；后续由 `SourceCatalog.load(id)` 重建。未保存的全局状态会丢失。
 - 内存限制不覆盖 Dart/网络；此机制不是绝对安全沙箱，只导入可信源。
 - 禁用停止调用但保留配置；卸载删除脚本、配置、凭据、Cookie，保留收藏/历史/下载。
-- 本轮只实现插件基础设施与设置展示；探索、漫画详情、在线阅读、下载尚未接入这些 hooks。
+- 应用通过这些 hooks 接入 Explore、漫画详情和在线阅读；下载尚未接入。
 
 ## Oho 应用侧接入与测试
 

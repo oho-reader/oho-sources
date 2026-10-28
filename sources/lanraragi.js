@@ -275,9 +275,12 @@ defineSource({
     return metadata(await connection(), comicId);
   },
 
+  // A single archive is a complete ascending directory with one stable chapter.
   async getChapters({ comicId, cursor = null }) {
+    requireArchive(comicId);
+    if (cursor !== null) fail("invalidData", "本漫画只有一页章节目录，请刷新目录。");
     const comic = await metadata(await connection(), comicId);
-    return { items: cursor === null ? [{ id: "main", title: comic.title, order: 1 }] : [], nextCursor: null, totalPages: 1 };
+    return { items: [{ id: "main", title: comic.title, order: 1 }], nextCursor: null, totalPages: 1 };
   },
 
   async getChapter({ comicId, chapterId }) {

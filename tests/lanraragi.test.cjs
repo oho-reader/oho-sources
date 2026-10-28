@@ -145,6 +145,9 @@ test('metadata, namespaced tags, exact tag search, cover authentication and one 
   assert.ok(cover.headers.Authorization);
   const chapters = await source.getChapters({ comicId: ID, cursor: null });
   assert.deepEqual(json(chapters), { items: [{ id: 'main', title: comic.title, order: 1 }], nextCursor: null, totalPages: 1 });
+  await rejectsCode(() => source.getChapters({ comicId: ID, cursor: 'unexpected' }), 'invalidData');
+  const fresh = load({}, () => archive());
+  assert.deepEqual(json(await fresh.source.getChapters({ comicId: ID })), json(chapters));
 });
 
 test('reading preserves page order and works after runtime recreation, without a prior directory request', async () => {

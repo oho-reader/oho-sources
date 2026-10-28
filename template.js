@@ -59,6 +59,8 @@ defineSource({
   },
 
   // Required. Called afresh when opening the directory; no persistent directory cache.
+  // Return ascending finite `order`, across ALL pages; stable ties and unique IDs.
+  // First item is the starting chapter. Empty pages must have nextCursor: null.
   async getChapters({ comicId, cursor = null }) {
     requireComic(comicId);
     return {
