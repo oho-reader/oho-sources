@@ -1,0 +1,210 @@
+# Source API v1
+
+入口：[template.js](../template.js)。复制、修改文件头和 hooks，在「书源 → +」导入 `.js`。
+
+## 文件与身份
+
+```js
+/* @oho-source
+{"id":"org.example","name":"Example","version":"0.1.0","apiVersion":1}
+*/
+// 可选元信息：author、description。
+// id：小写字母开头；后续为小写字母、数字、分隔符 . _ -；最长 128 字符。
+// 分隔符之间必须有字母/数字；local 保留。id 不随域名变化。
+// 同一 id 再导入：用户确认替换，保留配置、状态与用户数据。
+
+defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module。
+```
+
+- UTF-8，最大 2 MiB；依赖自行 bundle；不接受字节码。
+- 每个 source 一份会话；模块顶层只声明，不调用宿主。
+- 不依赖 JS 全局变量持久化；重载、替换、禁用、超时会销毁 runtime。
+- 无 Node.js、DOM、文件、数据库、任意原生调用；不用包特有的全局对象。
+- 边界数据：JSON；二进制统一 `Uint8Array`。禁止函数、Date、BigInt、循环对象、非有限数值。
+
+## Hooks
+
+所有 hook 接收**一个对象**；可返回值或 Promise。
+
+| hook | 参数 | 返回 | 必需 |
+|---|---|---|---|
+| `getComic` | `{comicId}` | Comic | 是 |
+| `getChapters` | `{comicId,cursor:null\|string}` | Page<Chapter> | 是 |
+| `getChapter` | `{comicId,chapterId}` | ReadingChapter | 是 |
+| `resolveImage` | `{comicId,chapterId,pageIndex,page}` | ImageRequest | 是 |
+| `search` | `{query,cursor,filters}` | Page<Comic> | 否 |
+| `getList` | `{target,cursor,filters}` | Page<Comic> | 否 |
+| `resolveCover` | `{url}` | ImageRequest | 否 |
+| `transformImage` | `{bytes,context}` | Uint8Array，最终编码图片 | 否 |
+| `getSettings` | `{}` | Setting[]；替代静态 settings | 否 |
+| `onAction` | `{key}` | `null` 或 `{message?}` | 有按钮时必需 |
+| `onSettingChanged` | `{key,value}` | null | 否 |
+
+```js
+// Comic：列表为摘要；详情也使用同一结构。
+{
+  id: "42", title: "Title", // 必需；漫画身份为 (sourceId, id)
+  coverUrl: "https://example.org/cover.jpg", // 可选；只存 URL，失败用默认封面
+  tags: [ // 可选；作者也是 tag；不同 source 不合并
+    {kind: "author", name: "Author"},
+    {kind: "genre", name: "Adventure", target: {kind: "tag", id: "12"}},
+  ],
+  description: "...", status: "ongoing", // 可选；status 为站点状态文本
+}
+// 字段省略：保留已有值。明确 null：清空可选字段。
+// target：自定义 JSON 对象，原样交给 getList({target,...})。
+// 无 target：填入当前源搜索框；无搜索能力：只显示文字。
+```
+
+```js
+// Page<T>：UI 仅保证前/后翻页，不保证任意跳页。
+{items: [], nextCursor: "opaque-token", totalPages: 10}
+// 初次 cursor 为 null；最后一页 nextCursor 必须为 null。
+// totalPages 可省略；表示列表分页总页数，不是图片数。
+
+// Chapter：目录项，不持久化完整目录。
+{id: "chapter-1", title: "Chapter 1", order: 1,
+ group: {id: "main", title: "Main story"}} // group 可省略，仅一层
+
+// ReadingChapter：先返回完整页面顺序；数组长度即页数，必须大于 0。
+{title: "Chapter 1", pages: [
+  {id: "page-1", path: "/images/1.jpg"},
+  {id: "page-2", token: "..."},
+]}
+// page.id 在章节内唯一，尽量稳定；其余字段由 source 自定义。
+// 页顺序为数组顺序，pageIndex 从 0 开始。
+// resolveImage 的 page 就是这里的原始对象。
+// comicId + chapterId 必须足以重新打开章节，不依赖上次目录请求的内存状态。
+```
+
+```js
+// ImageRequest：解析请求信息，不下载图片。
+{url: "https://example.org/1.jpg",
+ headers: {Referer: "https://example.org/"}, // 可选；值必须是字符串
+ transform: {kind: "unscramble", seed: 12}} // 可选；传给 transformImage 的 context
+// 普通图片省略 transform。在线与下载共用相同解析/处理契约。
+// URL 可临时有效；应允许再次调用 resolveImage 获取最新地址。
+// 封面不持久缓存，source 卸载或请求失败时允许显示默认封面。
+```
+
+## 声明式栏目与设置
+
+```js
+defineSource({
+  explore: [ // 可选；需要实现 getList。此次只定义数据，不实现探索 UI。
+    {id: "latest", title: "Latest", target: {kind: "latest"}, filters: [
+      {key: "sort", type: "dropdown", label: "Sort", default: "new",
+       options: [{value: "new", label: "Newest"}]},
+    ]},
+  ],
+  settings: [
+    {key: "cdn", type: "dropdown", label: "CDN", default: "a",
+     options: [{value: "a", label: "Default"}]},
+    {key: "hq", type: "switch", label: "Quality", default: true},
+    {key: "token", type: "textfield", label: "Token", secret: true},
+    {key: "login", type: "button", label: "Login"},
+    {key: "status", type: "text", label: "Account", value: "Guest"},
+  ],
+  // 每项 key 唯一且稳定；不要在版本间复用 key 来改变类型/secret 属性。
+  // label 必需；enabled:false 可禁用交互。
+  // dropdown value 为非空字符串；secret 仅用于 textfield。
+  // 设置描述不入库；仅保存用户修改的值，未设置时使用 default。
+  // getSettings 可动态返回项目，操作后宿主重新读取。
+  async onAction({key}) { /* key 为按钮 key */ },
+  async onSettingChanged({key,value}) {
+    // 值已经保存；抛错不会回滚。需要刷新站点状态可在这里处理。
+  },
+  // ...必需的四个内容 hooks
+});
+```
+
+## 宿主能力
+
+下列方法全部返回 Promise；配置、私有状态、凭据和 Cookie 均按 source 隔离。
+
+```js
+const response = await oho.http.request({
+  url: "https://example.org/api",
+  method: "POST", // 默认 GET；支持 GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS
+  headers: {Referer: "https://example.org/"},
+  body: {query: "demo"}, // 可选；JSON 对象、字符串或 Uint8Array
+  responseType: "json", // text（默认）/json/bytes
+});
+// => {status, url, headers: {"content-type":["..."]}, body}
+// body：string / JSON / Uint8Array。4xx/5xx 不自动抛错，由 source 判断。
+// 仅 HTTP(S)，禁止 URL 内嵌账号密码；Cookie 自动管理。
+// 最多 5 次重定向；跨 origin 移除 Authorization/Cookie 等敏感头。
+// 单次收/发最多 8 MiB，并发最多 8；总请求时限 25 秒。
+
+const nodes = await oho.html.select("<a href='/42'>Title</a>", "a");
+// => [{text:"Title", html:"Title", attributes:{href:"/42"}}]
+// CSS selector；最多 10000 项；不是可变 DOM。
+
+await oho.settings.get("cdn");       // 用户设置或默认值，只读
+await oho.storage.get("cursor");     // 私有 JSON 状态；不存在返回 null
+await oho.storage.set("cursor", {id: "42"});
+await oho.storage.remove("cursor");
+await oho.secrets.set("token", "secret"); // 安全存储；同样支持 get/remove
+// key 最长 128 字符；单值最多 256 KiB；set(key,null) 等价于 remove。
+
+await oho.cookies.get("https://example.org/");
+// => [{name,value,domain?,path,secure,httpOnly,expires?}]
+await oho.cookies.set("https://example.org/", [
+  {name:"session", value:"...", path:"/", secure:true, httpOnly:true},
+]); // domain 必须匹配 URL；expires 为 ISO 日期字符串
+await oho.cookies.clear();
+await oho.log("Diagnostic message"); // 不输出密码、token、Cookie
+```
+
+### 预留能力：尚未连接，当前返回 unsupported
+
+```js
+await oho.webview.open({
+  url: "https://example.org/login",
+  title: "Login", // 可选
+  completionScript: "/* 每次检查执行；未完成返回 null；完成返回 JSON 对象 */",
+});
+// 未来由可见 WebView 执行脚本和完成判断，宿主衔接同源 Cookie。
+// 用户关闭 => cancelled；后台 => 等待前台处理，不自动弹窗。
+
+await oho.image.compose({
+  bytes, width: 800, height: 1200,
+  pieces: [{sx:0,sy:0,width:400,height:600,dx:400,dy:600}],
+}); // 未来由宿主解码、裁切/拼接、重新编码，返回 Uint8Array。
+```
+
+## 错误与生命周期
+
+```js
+throw new oho.Error("loginRequired", "Please log in");
+throw new oho.Error("verificationRequired", "Website verification required");
+throw new oho.Error("notFound", "Chapter removed");
+throw new oho.Error("requestFailed", "Website-specific failure"); // 普通失败
+```
+
+- 宿主错误还包括：`unsupported`、`cancelled`、`timeout`、`networkError`、`invalidData`、`limitExceeded`。
+- 每个 source 独立 worker/runtime；JS heap 64 MiB，单次同步执行 2 秒，hook 总等待 30 秒。
+- 总等待超时关闭 runtime；后续由 `SourceCatalog.load(id)` 重建。未保存的全局状态会丢失。
+- 内存限制不覆盖 Dart/网络；此机制不是绝对安全沙箱，只导入可信源。
+- 禁用停止调用但保留配置；卸载删除脚本、配置、凭据、Cookie，保留收藏/历史/下载。
+- 本轮只实现插件基础设施与设置展示；探索、漫画详情、在线阅读、下载尚未接入这些 hooks。
+
+## Oho 应用侧接入与测试
+
+以下命令在 **Oho 应用仓库**运行；本仓库仅维护漫画源、模板和开发文档。
+
+```dart
+final plugin = await sourceCatalog.load(sourceId); // 业务层不创建/销毁 JS 引擎
+final comic = await plugin.call('getComic', {'comicId': '42'});
+if (plugin.supports('search')) {
+  await plugin.call('search', {'query': 'demo', 'cursor': null, 'filters': {}});
+}
+```
+
+```powershell
+./tool/test.ps1                     # Windows：自动定位 jsf 包自带的 DLL
+./tool/test.ps1 test/models/sources_test.dart
+flutter test integration_test/source_loading_test.dart -d <android-or-ios-device>
+# 集成测试：原生引擎、HTTP、安全存储、重载、卸载。
+# 其他宿主单元测试：先构建 jsf 原生库，设置 JSF_LIBRARY_PATH，再 flutter test。
+```

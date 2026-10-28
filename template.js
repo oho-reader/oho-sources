@@ -1,0 +1,139 @@
+/* @oho-source
+{
+  "id": "example.demo",
+  "name": "Demo source",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "author": "Your name",
+  "description": "Runnable API v1 example; example.org is not a comic website."
+}
+*/
+
+// Bundle dependencies into this file. No require(), filesystem, DOM or Node.js.
+// Module scope: declarations only; await oho.* inside hooks, not here.
+const settings = [
+  {
+    key: "cdn", type: "dropdown", label: "Image CDN",
+    default: "https://example.org",
+    options: [
+      { value: "https://example.org", label: "Default" },
+      { value: "https://cdn.example.org", label: "Alternative" },
+    ],
+  },
+  { key: "highQuality", type: "switch", label: "High quality", default: true },
+  { key: "token", type: "textfield", label: "Access token", secret: true },
+  { key: "test", type: "button", label: "Test plugin" },
+];
+
+const comic = {
+  id: "demo", // Stable source-local ID, never a list index.
+  title: "Demo comic",
+  coverUrl: "https://example.org/cover.jpg", // null clears the saved URL.
+  tags: [
+    { kind: "author", name: "Example author" }, // No target: fill source search.
+    { kind: "genre", name: "Adventure", target: { kind: "tag", id: "adventure" } },
+  ],
+};
+
+function requireComic(id) {
+  if (id !== "demo") throw new oho.Error("notFound", "Comic not found");
+}
+
+defineSource({
+  settings,
+  // Optional declarations; targets are passed unchanged to getList().
+  explore: [
+    {
+      id: "latest", title: "Latest", target: { kind: "latest" },
+      filters: [
+        { key: "sort", type: "dropdown", label: "Sort", default: "latest",
+          options: [{ value: "latest", label: "Latest" }, { value: "popular", label: "Popular" }] },
+      ],
+    },
+  ],
+
+  // Required. Summary fields + optional detail fields; omitted fields stay unchanged.
+  async getComic({ comicId }) {
+    requireComic(comicId);
+    return { ...comic, description: "Replace the demo data with website parsing.", status: "ongoing" };
+  },
+
+  // Required. Called afresh when opening the directory; no persistent directory cache.
+  async getChapters({ comicId, cursor = null }) {
+    requireComic(comicId);
+    return {
+      items: [
+        { id: "main", title: "Chapter 1", order: 1, group: { id: "main", title: "Main story" } },
+      ],
+      nextCursor: null, // Opaque string, or null when exhausted. Never an empty string.
+      totalPages: 1, // Optional; pagination pages, NOT image pages.
+    };
+  },
+
+  // Required. IDs alone must work after process restart. Page order is array order.
+  async getChapter({ comicId, chapterId }) {
+    requireComic(comicId);
+    if (chapterId !== "main") throw new oho.Error("notFound", "Chapter not found");
+    return {
+      title: "Chapter 1",
+      pages: [
+        { id: "page-1", path: "/demo/1.jpg" },
+        { id: "page-2", path: "/demo/2.jpg" },
+      ],
+    };
+  },
+
+  // Required. Called near the reader preload window, again on retry if necessary.
+  // `page` is the original page descriptor; return current URL, not downloaded bytes.
+  async resolveImage({ comicId, chapterId, pageIndex, page }) {
+    const cdn = await oho.settings.get("cdn");
+    return { url: cdn + page.path, headers: { Referer: "https://example.org/" } };
+  },
+
+  // Optional. Omit search/getList/explore when the website has no such capability.
+  async search({ query, cursor = null, filters = {} }) {
+    return { items: query.toLowerCase().includes("demo") ? [comic] : [], nextCursor: null, totalPages: 1 };
+  },
+
+  async getList({ target, cursor = null, filters = {} }) {
+    return { items: [comic], nextCursor: null, totalPages: 1 };
+  },
+
+  async resolveCover({ url }) {
+    return { url, headers: { Referer: "https://example.org/" } };
+  },
+
+  // Optional dynamic settings. Refresh after actions/settings changes.
+  async getSettings() {
+    const count = (await oho.storage.get("testCount")) || 0;
+    return [...settings, { key: "result", type: "text", label: "Test runs", value: String(count) }];
+  },
+
+  async onAction({ key }) {
+    if (key !== "test") throw new oho.Error("unsupported", "Unknown action");
+    const count = (await oho.storage.get("testCount")) || 0;
+    await oho.storage.set("testCount", count + 1);
+    return { message: "Plugin is working" };
+  },
+
+  async onSettingChanged({ key, value }) {
+    // The value is already saved. Throwing reports failure; it does not roll back.
+  },
+
+  // Optional byte processing, invoked only when resolveImage returns `transform`.
+  // async transformImage({ bytes, context }) {
+  //   return bytes; // Uint8Array containing FINAL encoded image bytes.
+  // },
+});
+
+// Website request example (inside a hook):
+// const response = await oho.http.request({
+//   url: "https://example.org/api/comics", method: "GET", responseType: "json",
+//   headers: { Referer: "https://example.org/" },
+// });
+// if (response.status === 401) throw new oho.Error("loginRequired", "Please log in");
+// return response.body;
+//
+// HTML parsing example:
+// const nodes = await oho.html.select(response.body, ".comic a");
+// nodes[0] => { text: "Title", html: "Title", attributes: { href: "/comic/1" } }
