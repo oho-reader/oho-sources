@@ -15,12 +15,13 @@ const archive = (id = ID) => ({
 });
 const json = value => JSON.parse(JSON.stringify(value));
 
-function load(overrides = {}, handler = () => ({ data: [], recordsFiltered: 0 }), sharedStorage) {
+function load(overrides = {}, handler = () => ({ data: [], recordsFiltered: 0 }), sharedStorage, serverInfo = { archives_per_page: 2 }) {
   let source;
   let initializing = true;
   const values = { baseUrl: 'https://lrr.example/library/', apiKey: '秘密-key', ...overrides };
   const storage = sharedStorage || new Map();
   const requests = [];
+  const infoRequests = [];
   class HostError extends Error {
     constructor(code, message) { super(message); this.code = code; }
   }
@@ -42,15 +43,20 @@ function load(overrides = {}, handler = () => ({ data: [], recordsFiltered: 0 })
       },
       http: { async request(request) {
         guard();
+        const url = new URL(request.url);
+        if (url.pathname.endsWith('/api/info')) {
+          infoRequests.push(json(request));
+          return { status: 200, body: serverInfo };
+        }
         requests.push(json(request));
-        const result = await handler(new URL(request.url), request);
+        const result = await handler(url, request);
         return result && Object.hasOwn(result, 'status') ? result : { status: 200, body: result };
       } },
     },
   });
   vm.runInContext(code, context, { timeout: 2000 });
   initializing = false;
-  return { source, values, storage, requests };
+  return { source, values, storage, requests, infoRequests };
 }
 
 async function rejectsCode(fn, code) {
@@ -98,12 +104,48 @@ test('parallel searches use independent cursors; changed scope and corrupt curso
   ]);
   await source.search({ query: 'one', cursor: one.nextCursor });
   await source.search({ query: 'two', cursor: two.nextCursor });
-  assert.deepEqual(requests.map(request => new URL(request.url).searchParams.get('start')), ['0', '0', '1', '1']);
+  assert.deepEqual(requests.map(request => new URL(request.url).searchParams.get('start')), ['0', '0', '2', '2']);
   await rejectsCode(() => source.search({ query: 'two', cursor: one.nextCursor }), 'invalidData');
   await rejectsCode(() => source.search({ query: 'one', cursor: 'not JSON' }), 'invalidData');
   await rejectsCode(() => source.search({ query: 'one', cursor: 'null' }), 'invalidData');
   values.category = 'another';
   await rejectsCode(() => source.search({ query: 'one', cursor: one.nextCursor }), 'invalidData');
+});
+
+test('single-page results use server page capacity rather than returned item count', async () => {
+  for (const target of [{ kind: 'library' }, { kind: 'category', id: 'group-wadamemo' }]) {
+    const { source } = load({}, url => ({
+      data: Number(url.searchParams.get('start')) === 0 ? [archive(), archive(ID2)] : [],
+      recordsFiltered: 4,
+    }), undefined, { archives_per_page: 100 });
+    const page = await source.getList({ target });
+    assert.equal(page.items.length, 2);
+    assert.equal(page.nextCursor, null, 'no Next button for an empty following page');
+    assert.equal(page.totalPages, 1, 'show 1/1 immediately, without clicking Next');
+  }
+});
+
+test('missing archive files do not shrink page capacity or repeat the server window', async () => {
+  const { source, requests, infoRequests } = load({}, url => ({
+    data: Number(url.searchParams.get('start')) === 0 ? [archive()] : [archive(ID2)],
+    recordsFiltered: 4,
+  }));
+  const first = await source.getList({ target: { kind: 'library' } });
+  assert.equal(first.totalPages, 2);
+  assert.equal(JSON.parse(first.nextCursor).start, 2);
+  const second = await source.getList({ target: { kind: 'library' }, cursor: first.nextCursor });
+  assert.equal(second.nextCursor, null);
+  assert.equal(second.totalPages, 2);
+  assert.equal(new URL(requests[1].url).searchParams.get('start'), '2');
+  assert.equal(infoRequests.length, 1, 'subsequent pages reuse the capacity in the cursor');
+});
+
+test('invalid server page capacity fails explicitly instead of guessing from item count', async () => {
+  for (const archives_per_page of [undefined, null, 0, -1, '100', 1.5]) {
+    const { source, requests } = load({}, undefined, undefined, { archives_per_page });
+    await rejectsCode(() => source.getList({ target: { kind: 'library' } }), 'invalidData');
+    assert.equal(requests.length, 0, 'do not request search with an unknown page capacity');
+  }
 });
 
 test('empty results stop pagination, including inconsistent server totals', async () => {
@@ -200,6 +242,85 @@ test('failed category refresh preserves previous cache, and malformed category r
     const store = new Map([['categories', old]]);
     const { source } = load({}, url => url.pathname.endsWith('/categories') ? response : { data: [], recordsFiltered: 0 }, store);
     await assert.rejects(() => source.onAction({ key: 'connect' }));
+    assert.deepEqual(store.get('categories'), old);
+  }
+});
+
+test('Category page fetches server categories, preserves order and refreshes settings cache', async () => {
+  let categories = [
+    { id: 'static-cat', name: '收藏', archives: [ID] },
+    { id: 'dynamic-cat', name: ' 动态分类 ', search: 'artist:foo' },
+    { id: 'static-cat', name: '重复' },
+    { id: 'unnamed', name: ' ' },
+    { id: 'all', name: '保留 ID' }, null, { id: ' ' }, {},
+  ];
+  const { source, requests, storage } = load({}, url => {
+    assert.equal(url.pathname, '/library/api/categories');
+    return categories;
+  });
+  const groups = await source.getCategories({});
+  assert.deepEqual(json(groups), [
+    { title: '书库', items: [{ title: '全部', target: { kind: 'category', id: 'all' } }] },
+    { title: '分类', items: [
+      { title: '收藏', target: { kind: 'category', id: 'static-cat' } },
+      { title: '动态分类', target: { kind: 'category', id: 'dynamic-cat' } },
+      { title: 'unnamed', target: { kind: 'category', id: 'unnamed' } },
+    ] },
+  ]);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].headers.Authorization, 'Bearer ' + Buffer.from('秘密-key').toString('base64'));
+  assert.equal((await source.getSettings()).find(setting => setting.key === 'category').options.length, 4);
+  assert.equal(JSON.stringify([...storage]).includes(ID), false);
+  assert.equal(JSON.stringify([...storage]).includes('秘密'), false);
+  categories = [{ id: 'new-cat', name: '新分类' }];
+  assert.equal((await source.getCategories({}))[1].items[0].title, '新分类');
+  assert.equal(requests.length, 2);
+});
+
+test('Category entry overrides saved category and works after runtime recreation with pagination', async () => {
+  const { source, values, requests } = load({ category: 'saved-cat', sort: 'title:desc' }, () => ({
+    data: [archive()], recordsFiltered: 3,
+  }));
+  const target = { kind: 'category', id: 'chosen & 中文' };
+  const first = await source.getList({ target });
+  const fresh = load({ category: 'different-saved-cat', sort: 'title:desc' }, () => ({
+    data: [archive(ID2)], recordsFiltered: 3,
+  }));
+  await fresh.source.getList({ target, cursor: first.nextCursor });
+  const params = new URL(fresh.requests[0].url).searchParams;
+  assert.equal(params.get('category'), target.id);
+  assert.equal(params.get('start'), '2');
+  assert.equal(params.get('sortby'), 'title');
+  assert.equal(params.get('order'), 'desc');
+  values.category = 'changed-saved-cat';
+  await source.getList({ target, cursor: first.nextCursor });
+  await source.getList({ target: { kind: 'category', id: 'all' } });
+  assert.equal(new URL(requests.at(-1).url).searchParams.has('category'), false);
+  await source.getList({ target: { kind: 'library' } });
+  assert.equal(new URL(requests.at(-1).url).searchParams.get('category'), 'changed-saved-cat');
+  await rejectsCode(() => source.getList({ target: { kind: 'category', id: 'another' }, cursor: first.nextCursor }), 'invalidData');
+  for (const id of [undefined, null, '', ' ', 42]) {
+    await rejectsCode(() => source.getList({ target: { kind: 'category', id } }), 'invalidData');
+  }
+});
+
+test('Empty server category directory still offers All', async () => {
+  const { source } = load({}, () => []);
+  assert.deepEqual(json(await source.getCategories({})), [
+    { title: '书库', items: [{ title: '全部', target: { kind: 'category', id: 'all' } }] },
+  ]);
+});
+
+test('Category page reports failures without replacing previous cache', async () => {
+  const old = { base: 'https://lrr.example/library', items: [{ value: 'saved', label: 'Saved' }] };
+  for (const [response, expected] of [
+    [{ status: 401, body: {} }, 'loginRequired'],
+    [{ status: 500, body: {} }, 'requestFailed'],
+    [{ status: 200, body: {} }, 'invalidData'],
+  ]) {
+    const store = new Map([['categories', old]]);
+    const { source } = load({}, () => response, store);
+    await rejectsCode(() => source.getCategories({}), expected);
     assert.deepEqual(store.get('categories'), old);
   }
 });

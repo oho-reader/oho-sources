@@ -97,6 +97,20 @@ defineSource({
     return { items: query.toLowerCase().includes("demo") ? [comic] : [], nextCursor: null, totalPages: 1 };
   },
 
+  // Optional category directory. Can fetch website data here; requires getList.
+  // Order is preserved. Targets must work without prior getCategories calls.
+  async getCategories() {
+    return [
+      { title: "Browse", items: [
+        { title: "Latest", target: { kind: "latest" } },
+        { title: "Popular", target: { kind: "popular" } },
+      ] },
+      { title: "Genres", items: [
+        { title: "Adventure", target: { kind: "tag", id: "adventure" } },
+      ] },
+    ];
+  },
+
   async getList({ target, cursor = null, filters = {} }) {
     return { items: [comic], nextCursor: null, totalPages: 1 };
   },

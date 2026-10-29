@@ -34,6 +34,7 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `resolveImage` | `{comicId,chapterId,pageIndex,page}` | ImageRequest | 是 |
 | `search` | `{query,cursor,filters}` | Page<Comic> | 否 |
 | `getList` | `{target,cursor,filters}` | Page<Comic> | 否 |
+| `getCategories` | `{}` | CategoryGroup[] | 否；实现时必须有 getList |
 | `resolveCover` | `{url}` | ImageRequest | 否 |
 | `transformImage` | `{bytes,context}` | Uint8Array，最终编码图片 | 否 |
 | `getSettings` | `{}` | Setting[]；替代静态 settings | 否 |
@@ -92,11 +93,34 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 // 封面不持久缓存，source 卸载或请求失败时允许显示默认封面。
 ```
 
+## 分类目录
+
+```js
+async getCategories() {
+  return [
+    {title: "推荐", items: [
+      {title: "排行", target: {kind: "ranking"}},
+    ]},
+    {title: "主题", items: [
+      {title: "全部", target: {kind: "all"}},
+      {title: "冒险", target: {kind: "tag", id: "adventure"}},
+    ]},
+  ];
+}
+```
+
+- 可返回静态目录，也可在 hook 内请求网站动态生成；返回 `[]` 表示暂无分类。
+- 分组 `title`、入口 `title` 必须为非空字符串，`items` 必须为数组，`target` 必须为 JSON 对象。
+- 应用按 source 切换，按返回顺序展示分组与文字入口，不自动混入 `explore` 栏目。
+- 点击入口进入独立漫画列表；`target` 原样交给 `getList`，初始 `cursor:null`、`filters:{}`。
+- 本次分类入口不声明筛选控件；分页、刷新、重试由应用负责。缺少 hook 的 source 显示空状态。
+- 不依赖 `getCategories` 留下的内存状态；单独调用 `getList` 也必须有效。
+
 ## 声明式栏目与设置
 
 ```js
 defineSource({
-  explore: [ // 可选；需要实现 getList。此次只定义数据，不实现探索 UI。
+  explore: [ // 可选；需要实现 getList；与分类目录独立。
     {id: "latest", title: "Latest", target: {kind: "latest"}, filters: [
       {key: "sort", type: "dropdown", label: "Sort", default: "new",
        options: [{value: "new", label: "Newest"}]},

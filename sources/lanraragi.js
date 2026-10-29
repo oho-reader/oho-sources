@@ -4,7 +4,7 @@
   "name": "LANraragi",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "连接自建 LANraragi。每个压缩包作为一本漫画；分类与排序在书源设置中选择。"
+  "description": "连接自建 LANraragi。每个压缩包作为一本漫画；分类页展示服务端分类，排序在书源设置中选择。"
 }
 */
 
@@ -139,9 +139,25 @@ function toComic(item, config) {
   };
 }
 
-async function list(query, cursor, filters) {
+// Shared by the connection check and the Category page. Fetch afresh, but
+// persist only dropdown entries so settings remain available without networking.
+async function refreshCategories(config) {
+  const categories = await request(config, "categories");
+  if (!Array.isArray(categories)) fail("invalidData", "LANraragi 分类列表格式错误。");
+  const seen = new Set(["all"]);
+  const items = [];
+  for (const category of categories) {
+    if (!category || typeof category.id !== "string" || !category.id.trim() || seen.has(category.id)) continue;
+    seen.add(category.id);
+    items.push({ value: category.id, label: typeof category.name === "string" && category.name.trim() ? category.name.trim() : category.id });
+  }
+  await oho.storage.set("categories", { base: config.base, items });
+  return items;
+}
+
+async function list(query, cursor, filters, categoryOverride) {
   const config = await connection();
-  const [category, savedSort, newOnly, untaggedOnly] = await Promise.all([
+  const [savedCategory, savedSort, newOnly, untaggedOnly] = await Promise.all([
     oho.settings.get("category"), oho.settings.get("sort"),
     oho.settings.get("newOnly"), oho.settings.get("untaggedOnly"),
   ]);
@@ -152,6 +168,7 @@ async function list(query, cursor, filters) {
     filter: query, sortby, order, groupby_tanks: false,
     newonly: newOnly === true, untaggedonly: untaggedOnly === true,
   };
+  const category = categoryOverride === undefined ? savedCategory : categoryOverride;
   if (category && category !== "all") params.category = category;
   const scope = JSON.stringify([config.base, params]);
   let start = 0;
@@ -166,18 +183,27 @@ async function list(query, cursor, filters) {
     start = token.start;
     pageSize = token.pageSize;
   }
+  if (pageSize === null) {
+    const info = await request(config, "info");
+    pageSize = info.archives_per_page;
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1) {
+      fail("invalidData", "LANraragi 未返回有效的每页数量。");
+    }
+  }
   const body = await request(config, "search", { ...params, start });
   if (!Array.isArray(body.data) || !Number.isSafeInteger(body.recordsFiltered) || body.recordsFiltered < 0) {
     fail("invalidData", "LANraragi 搜索结果格式错误。");
   }
   const items = body.data.map(item => toComic(item, config));
-  const next = start + items.length;
-  pageSize = pageSize || items.length;
+  // Search counts/offsets describe server slots, not returned metadata. Missing
+  // files may be omitted from data without reducing recordsFiltered. Advancing
+  // by items.length would re-read the same window and invent extra pages.
+  const next = start + pageSize;
   return {
     items,
     nextCursor: items.length > 0 && next < body.recordsFiltered
       ? JSON.stringify({ scope, start: next, pageSize }) : null,
-    ...(pageSize ? { totalPages: Math.ceil(body.recordsFiltered / pageSize) } : {}),
+    totalPages: Math.max(1, Math.ceil(body.recordsFiltered / pageSize)),
   };
 }
 
@@ -242,17 +268,7 @@ defineSource({
     // Test the actual browse endpoint as well as category access, including No-Fun Mode.
     const result = await request(config, "search", { start: 0, groupby_tanks: false });
     if (!Array.isArray(result.data)) fail("invalidData", "LANraragi 搜索结果格式错误。");
-    const categories = await request(config, "categories");
-    if (!Array.isArray(categories)) fail("invalidData", "LANraragi 分类列表格式错误。");
-    const seen = new Set(["all"]);
-    const items = [];
-    for (const category of categories) {
-      if (!category || typeof category.id !== "string" || !category.id || seen.has(category.id)) continue;
-      seen.add(category.id);
-      items.push({ value: category.id, label: typeof category.name === "string" && category.name ? category.name : category.id });
-    }
-    // Store only the dropdown entries, not category archive lists or credentials.
-    await oho.storage.set("categories", { base: config.base, items });
+    const items = await refreshCategories(config);
     return { message: "连接成功，已刷新 " + items.length + " 个分类。" };
   },
 
@@ -265,7 +281,22 @@ defineSource({
     return list(String(query || "").trim(), cursor, filters);
   },
 
+  async getCategories() {
+    const items = await refreshCategories(await connection());
+    return [
+      { title: "书库", items: [{ title: "全部", target: { kind: "category", id: "all" } }] },
+      ...(items.length ? [{ title: "分类", items: items.map(item => ({
+        title: item.label, target: { kind: "category", id: item.value },
+      })) }] : []),
+    ];
+  },
+
   async getList({ target, cursor = null, filters = {} }) {
+    // Explicit entries override the saved browse/search category, including All.
+    if (target && target.kind === "category") {
+      if (typeof target.id !== "string" || !target.id.trim()) fail("invalidData", "无效的分类 ID。");
+      return list("", cursor, filters, target.id);
+    }
     if (target && target.kind === "library") return list("", cursor, filters);
     if (target && target.kind === "tag" && typeof target.query === "string") return list(target.query, cursor, filters);
     fail("unsupported", "不支持的书库栏目。");
