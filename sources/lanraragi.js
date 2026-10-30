@@ -156,7 +156,8 @@ async function refreshCategories(config) {
   return items;
 }
 
-async function list(query, cursor, filters, categoryOverride) {
+async function list(query, page, filters, categoryOverride) {
+  if (!Number.isSafeInteger(page) || page < 1) fail("invalidData", "页码必须为正整数。");
   const config = await connection();
   const [savedCategory, savedSort, newOnly, untaggedOnly] = await Promise.all([
     oho.settings.get("category"), oho.settings.get("sort"),
@@ -171,39 +172,22 @@ async function list(query, cursor, filters, categoryOverride) {
   };
   const category = categoryOverride === undefined ? savedCategory : categoryOverride;
   if (category && category !== "all") params.category = category;
-  const scope = JSON.stringify([config.base, params]);
-  let start = 0;
-  let pageSize = null;
-  if (cursor !== null && cursor !== undefined) {
-    let token;
-    try { token = JSON.parse(cursor); } catch (_) { fail("invalidData", "分页游标无效，请重新打开列表。"); }
-    if (!token || token.scope !== scope || !Number.isSafeInteger(token.start) || token.start < 1
-      || !Number.isSafeInteger(token.pageSize) || token.pageSize < 1) {
-      fail("invalidData", "分页条件已变化或游标无效，请重新打开列表。");
-    }
-    start = token.start;
-    pageSize = token.pageSize;
+  const info = await request(config, "info");
+  const pageSize = info.archives_per_page;
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1) {
+    fail("invalidData", "LANraragi 未返回有效的每页数量。");
   }
-  if (pageSize === null) {
-    const info = await request(config, "info");
-    pageSize = info.archives_per_page;
-    if (!Number.isSafeInteger(pageSize) || pageSize < 1) {
-      fail("invalidData", "LANraragi 未返回有效的每页数量。");
-    }
-  }
+  const start = (page - 1) * pageSize;
+  if (!Number.isSafeInteger(start)) fail("invalidData", "页码过大。");
   const body = await request(config, "search", { ...params, start });
   if (!Array.isArray(body.data) || !Number.isSafeInteger(body.recordsFiltered) || body.recordsFiltered < 0) {
     fail("invalidData", "LANraragi 搜索结果格式错误。");
   }
   const items = body.data.map(item => toComic(item, config));
-  // Search counts/offsets describe server slots, not returned metadata. Missing
-  // files may be omitted from data without reducing recordsFiltered. Advancing
-  // by items.length would re-read the same window and invent extra pages.
-  const next = start + pageSize;
+  // Offsets describe server slots, not returned metadata. Missing files can
+  // shorten a page without changing its position or the declared total.
   return {
     items,
-    nextCursor: items.length > 0 && next < body.recordsFiltered
-      ? JSON.stringify({ scope, start: next, pageSize }) : null,
     totalPages: Math.max(1, Math.ceil(body.recordsFiltered / pageSize)),
   };
 }
@@ -278,8 +262,8 @@ defineSource({
     return null;
   },
 
-  async search({ query, cursor = null, filters = {} }) {
-    return list(String(query || "").trim(), cursor, filters);
+  async search({ query, page, filters = {} }) {
+    return list(String(query || "").trim(), page, filters);
   },
 
   async getCategories() {
@@ -292,14 +276,14 @@ defineSource({
     ];
   },
 
-  async getList({ target, cursor = null, filters = {} }) {
+  async getList({ target, page, filters = {} }) {
     // Explicit entries override the saved browse/search category, including All.
     if (target && target.kind === "category") {
       if (typeof target.id !== "string" || !target.id.trim()) fail("invalidData", "无效的分类 ID。");
-      return list("", cursor, filters, target.id);
+      return list("", page, filters, target.id);
     }
-    if (target && target.kind === "library") return list("", cursor, filters);
-    if (target && target.kind === "tag" && typeof target.query === "string") return list(target.query, cursor, filters);
+    if (target && target.kind === "library") return list("", page, filters);
+    if (target && target.kind === "tag" && typeof target.query === "string") return list(target.query, page, filters);
     fail("unsupported", "不支持的书库栏目。");
   },
 

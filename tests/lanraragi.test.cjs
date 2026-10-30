@@ -27,7 +27,6 @@ function load(overrides = {}, handler = () => ({ data: [], recordsFiltered: 0 })
   }
   const guard = () => assert.equal(initializing, false, 'No top-level host calls');
   const context = vm.createContext({
-    // Intentionally no URL, TextEncoder, Buffer, btoa, fetch or Node APIs.
     defineSource(value) { assert.equal(source, undefined); source = value; },
     oho: {
       Error: HostError,
@@ -63,6 +62,8 @@ async function rejectsCode(fn, code) {
   await assert.rejects(fn, error => error.code === code);
 }
 
+const library = { kind: 'library' };
+
 test('valid manifest, one registration, no top-level I/O, required hooks', () => {
   const manifest = JSON.parse(code.match(/\/\* @oho-source\s*([\s\S]*?)\*\//)[1]);
   assert.equal(manifest.id, 'lanraragi');
@@ -73,92 +74,89 @@ test('valid manifest, one registration, no top-level I/O, required hooks', () =>
   assert.equal(source.settings.find(setting => setting.key === 'apiKey').secret, true);
 });
 
-test('UTF-8 Base64 authentication, prefix and server-side pagination including short final page', async () => {
+test('UTF-8 authentication, prefix and direct page requests including short final page', async () => {
   const { source, requests } = load({}, url => {
     assert.equal(url.pathname, '/library/api/search');
     const start = Number(url.searchParams.get('start'));
     return { data: start === 0 ? [archive(), archive(ID2)] : [archive(ID3)], recordsFiltered: 3 };
   });
-  const first = await source.getList({ target: { kind: 'library' }, cursor: null, filters: {} });
+  const last = await source.getList({ target: library, page: 2, filters: {} });
+  assert.equal(last.items.length, 1);
+  assert.equal(last.totalPages, 2);
+  assert.equal(Object.hasOwn(last, 'nextCursor'), false);
+  assert.equal(requests.length, 1, 'no intermediate search requests');
+  const first = await source.getList({ target: library, page: 1, filters: {} });
   assert.equal(first.items.length, 2);
   assert.equal(first.totalPages, 2);
-  assert.equal(JSON.parse(first.nextCursor).start, 2);
-  const last = await source.getList({ target: { kind: 'library' }, cursor: first.nextCursor, filters: {} });
-  assert.equal(last.items.length, 1);
-  assert.equal(last.nextCursor, null);
-  assert.equal(last.totalPages, 2);
+  assert.deepEqual(requests.map(request => new URL(request.url).searchParams.get('start')), ['2', '0']);
   for (const request of requests) {
     assert.equal(request.headers.Authorization, 'Bearer ' + Buffer.from('秘密-key').toString('base64'));
     const params = new URL(request.url).searchParams;
     assert.equal(params.get('groupby_tanks'), 'false');
     assert.equal(params.get('sortby'), 'date_added');
     assert.equal(params.get('order'), 'desc');
-    assert.notEqual(params.get('start'), '-1');
   }
 });
 
-test('parallel searches use independent cursors; changed scope and corrupt cursors are rejected', async () => {
-  const { source, values, requests } = load({}, () => ({ data: [archive()], recordsFiltered: 3 }));
-  const [one, two] = await Promise.all([
-    source.search({ query: 'one' }), source.search({ query: 'two' }),
+test('parallel searches directly address independent pages without prior requests', async () => {
+  const { source, requests } = load({}, () => ({ data: [archive()], recordsFiltered: 100 }));
+  await Promise.all([
+    source.search({ query: 'one', page: 12 }), source.search({ query: 'two', page: 4 }),
   ]);
-  await source.search({ query: 'one', cursor: one.nextCursor });
-  await source.search({ query: 'two', cursor: two.nextCursor });
-  assert.deepEqual(requests.map(request => new URL(request.url).searchParams.get('start')), ['0', '0', '2', '2']);
-  await rejectsCode(() => source.search({ query: 'two', cursor: one.nextCursor }), 'invalidData');
-  await rejectsCode(() => source.search({ query: 'one', cursor: 'not JSON' }), 'invalidData');
-  await rejectsCode(() => source.search({ query: 'one', cursor: 'null' }), 'invalidData');
-  values.category = 'another';
-  await rejectsCode(() => source.search({ query: 'one', cursor: one.nextCursor }), 'invalidData');
+  assert.deepEqual(requests.map(request => new URL(request.url).searchParams.get('start')), ['22', '6']);
+  assert.deepEqual(requests.map(request => new URL(request.url).searchParams.get('filter')), ['one', 'two']);
 });
 
-test('single-page results use server page capacity rather than returned item count', async () => {
-  for (const target of [{ kind: 'library' }, { kind: 'category', id: 'group-wadamemo' }]) {
-    const { source } = load({}, url => ({
-      data: Number(url.searchParams.get('start')) === 0 ? [archive(), archive(ID2)] : [],
-      recordsFiltered: 4,
-    }), undefined, { archives_per_page: 100 });
-    const page = await source.getList({ target });
-    assert.equal(page.items.length, 2);
-    assert.equal(page.nextCursor, null, 'no Next button for an empty following page');
-    assert.equal(page.totalPages, 1, 'show 1/1 immediately, without clicking Next');
+test('page must be a positive safe integer and offsets must not overflow', async () => {
+  for (const page of [undefined, null, 0, -1, 1.5, '2', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    const { source, requests, infoRequests } = load();
+    await rejectsCode(() => source.search({ query: '', page }), 'invalidData');
+    assert.equal(requests.length + infoRequests.length, 0);
+  }
+  const { source, requests } = load();
+  await rejectsCode(() => source.getList({ target: library, page: Number.MAX_SAFE_INTEGER }), 'invalidData');
+  assert.equal(requests.length, 0);
+});
+
+test('single-page totals use server capacity rather than returned item count', async () => {
+  for (const target of [library, { kind: 'category', id: 'group-wadamemo' }]) {
+    const { source } = load({}, () => ({ data: [archive(), archive(ID2)], recordsFiltered: 4 }), undefined, { archives_per_page: 100 });
+    const result = await source.getList({ target, page: 1 });
+    assert.equal(result.items.length, 2);
+    assert.equal(result.totalPages, 1);
   }
 });
 
 test('missing archive files do not shrink page capacity or repeat the server window', async () => {
-  const { source, requests, infoRequests } = load({}, url => ({
-    data: Number(url.searchParams.get('start')) === 0 ? [archive()] : [archive(ID2)],
-    recordsFiltered: 4,
-  }));
-  const first = await source.getList({ target: { kind: 'library' } });
+  const { source, requests, infoRequests } = load({}, () => ({ data: [archive()], recordsFiltered: 4 }));
+  const first = await source.getList({ target: library, page: 1 });
+  const second = await source.getList({ target: library, page: 2 });
   assert.equal(first.totalPages, 2);
-  assert.equal(JSON.parse(first.nextCursor).start, 2);
-  const second = await source.getList({ target: { kind: 'library' }, cursor: first.nextCursor });
-  assert.equal(second.nextCursor, null);
   assert.equal(second.totalPages, 2);
   assert.equal(new URL(requests[1].url).searchParams.get('start'), '2');
-  assert.equal(infoRequests.length, 1, 'subsequent pages reuse the capacity in the cursor');
+  assert.equal(infoRequests.length, 2, 'each page works independently of runtime state');
 });
 
-test('invalid server page capacity fails explicitly instead of guessing from item count', async () => {
+test('invalid server capacity fails explicitly instead of guessing', async () => {
   for (const archives_per_page of [undefined, null, 0, -1, '100', 1.5]) {
     const { source, requests } = load({}, undefined, undefined, { archives_per_page });
-    await rejectsCode(() => source.getList({ target: { kind: 'library' } }), 'invalidData');
-    assert.equal(requests.length, 0, 'do not request search with an unknown page capacity');
+    await rejectsCode(() => source.getList({ target: library, page: 1 }), 'invalidData');
+    assert.equal(requests.length, 0);
   }
 });
 
-test('empty results stop pagination, including inconsistent server totals', async () => {
-  const { source } = load({}, () => ({ data: [], recordsFiltered: 100 }));
-  const result = await source.search({ query: '' });
+test('empty out-of-range page preserves server total and does not redirect', async () => {
+  const { source, requests } = load({}, () => ({ data: [], recordsFiltered: 100 }));
+  const result = await source.search({ query: '', page: 99 });
   assert.deepEqual(json(result.items), []);
-  assert.equal(result.nextCursor, null);
+  assert.equal(result.totalPages, 50);
+  assert.equal(new URL(requests[0].url).searchParams.get('start'), '196');
 });
 
 test('category, filters and query are correctly encoded and shared by browse/search', async () => {
   const { source, requests } = load({ category: 'cat-123', sort: 'title:asc', newOnly: true, untaggedOnly: true });
-  await source.search({ query: ' artist:"张 三" & ? ' });
-  await source.getList({ target: { kind: 'library' }, filters: { sort: 'title:desc' } });
+  await source.search({ query: ' artist:"张 三" & ? ', page: 1 });
+  await source.getList({ target: library, page: 1, filters: { sort: 'title:desc' } });
   const first = new URL(requests[0].url).searchParams;
   assert.equal(first.get('filter'), 'artist:"张 三" & ?');
   assert.equal(first.get('category'), 'cat-123');
@@ -167,11 +165,11 @@ test('category, filters and query are correctly encoded and shared by browse/sea
   assert.equal(first.get('sortby'), 'title');
   assert.equal(first.get('order'), 'asc');
   assert.equal(new URL(requests[1].url).searchParams.get('order'), 'desc');
-  await rejectsCode(() => source.search({ query: '', filters: { sort: 'bad' } }), 'invalidData');
-  await rejectsCode(() => source.getList({ target: { kind: 'unknown' } }), 'unsupported');
+  await rejectsCode(() => source.search({ query: '', page: 1, filters: { sort: 'bad' } }), 'invalidData');
+  await rejectsCode(() => source.getList({ target: { kind: 'unknown' }, page: 1 }), 'unsupported');
 });
 
-test('metadata, namespaced tags, exact tag search, cover authentication and one chapter', async () => {
+test('metadata, namespaced tags, exact tag search, cover authentication and unchanged chapter cursor', async () => {
   const { source } = load({}, url => url.pathname.endsWith('/metadata') ? archive() : { data: [], recordsFiltered: 0 });
   const comic = await source.getComic({ comicId: ID });
   assert.equal(comic.title, '测试漫画');
@@ -181,8 +179,8 @@ test('metadata, namespaced tags, exact tag search, cover authentication and one 
   assert.deepEqual(json(comic.tags.map(tag => tag.group ?? null)), ['artist', 'language', null]);
   assert.equal(comic.tags[0].name, 'Jane Doe');
   assert.equal(comic.tags[0].target.query, '"artist:Jane Doe$"');
-  const result = await source.getList({ target: comic.tags[0].target });
-  assert.equal(result.nextCursor, null);
+  const result = await source.getList({ target: comic.tags[0].target, page: 1 });
+  assert.deepEqual(json(result.items), []);
   const cover = await source.resolveCover({ url: comic.coverUrl });
   assert.equal(cover.url, 'https://lrr.example/library/api/archives/' + ID + '/thumbnail');
   assert.ok(cover.headers.Authorization);
@@ -193,12 +191,8 @@ test('metadata, namespaced tags, exact tag search, cover authentication and one 
   assert.deepEqual(json(await fresh.source.getChapters({ comicId: ID })), json(chapters));
 });
 
-test('reading preserves page order and works after runtime recreation, without a prior directory request', async () => {
-  const paths = [
-    '/api/archives/' + ID + '/page?path=001%20a.jpg',
-    'api/archives/' + ID + '/page?path=002.jpg',
-    'https://lrr.example/library/api/archives/' + ID + '/page?path=003.jpg',
-  ];
+test('reading preserves page order and works after runtime recreation', async () => {
+  const paths = ['/api/archives/' + ID + '/page?path=001%20a.jpg', 'api/archives/' + ID + '/page?path=002.jpg', 'https://lrr.example/library/api/archives/' + ID + '/page?path=003.jpg'];
   const { source } = load({}, url => {
     assert.equal(url.searchParams.get('force'), 'false');
     return { pages: paths, job: 1 };
@@ -215,14 +209,13 @@ test('reading preserves page order and works after runtime recreation, without a
   await rejectsCode(() => source.getComic({ comicId: 'TANK_1234567890' }), 'notFound');
 });
 
-test('settings load offline; connection test refreshes and persists only category dropdown entries', async () => {
+test('settings load offline; connection test persists only category dropdown entries', async () => {
   const { source, storage, values, requests } = load({}, url => url.pathname.endsWith('/categories')
     ? [{ id: 'cat-1', name: '收藏', archives: [ID] }, { id: 'cat-1' }, { id: 'cat-2', name: '动态分类', search: 'artist:foo' }]
     : { data: [], recordsFiltered: 0 });
   assert.equal((await source.getSettings()).find(setting => setting.key === 'category').options.length, 1);
   assert.equal(requests.length, 0);
-  const result = await source.onAction({ key: 'connect' });
-  assert.match(result.message, /2 个分类/);
+  assert.match((await source.onAction({ key: 'connect' })).message, /2 个分类/);
   assert.deepEqual(storage.get('categories').items, [{ value: 'cat-1', label: '收藏' }, { value: 'cat-2', label: '动态分类' }]);
   assert.equal(JSON.stringify([...storage]).includes('秘密'), false);
   assert.equal(JSON.stringify([...storage]).includes(ID), false);
@@ -232,35 +225,15 @@ test('settings load offline; connection test refreshes and persists only categor
   assert.equal((await anotherServer.source.getSettings()).find(setting => setting.key === 'category').options.length, 1);
   values.category = 'removed-category';
   assert.equal((await source.getSettings()).find(setting => setting.key === 'category').options.at(-1).value, 'removed-category');
-  await source.onSettingChanged({ key: 'baseUrl', value: 'https://other.example' });
+  await source.onSettingChanged({ key: 'baseUrl' });
   assert.equal(storage.has('categories'), false);
   await rejectsCode(() => source.onAction({ key: 'unknown' }), 'unsupported');
 });
 
-test('failed category refresh preserves previous cache, and malformed category results fail explicitly', async () => {
-  const old = { base: 'https://lrr.example/library', items: [{ value: 'saved', label: 'Saved' }] };
-  for (const response of [{ status: 401, body: {} }, { status: 200, body: {} }]) {
-    const store = new Map([['categories', old]]);
-    const { source } = load({}, url => url.pathname.endsWith('/categories') ? response : { data: [], recordsFiltered: 0 }, store);
-    await assert.rejects(() => source.onAction({ key: 'connect' }));
-    assert.deepEqual(store.get('categories'), old);
-  }
-});
-
-test('Category page fetches server categories, preserves order and refreshes settings cache', async () => {
-  let categories = [
-    { id: 'static-cat', name: '收藏', archives: [ID] },
-    { id: 'dynamic-cat', name: ' 动态分类 ', search: 'artist:foo' },
-    { id: 'static-cat', name: '重复' },
-    { id: 'unnamed', name: ' ' },
-    { id: 'all', name: '保留 ID' }, null, { id: ' ' }, {},
-  ];
-  const { source, requests, storage } = load({}, url => {
-    assert.equal(url.pathname, '/library/api/categories');
-    return categories;
-  });
-  const groups = await source.getCategories({});
-  assert.deepEqual(json(groups), [
+test('category directory preserves order, refreshes cache, and empty directory still offers All', async () => {
+  let categories = [{ id: 'static-cat', name: '收藏', archives: [ID] }, { id: 'dynamic-cat', name: ' 动态分类 ' }, { id: 'static-cat' }, { id: 'unnamed', name: ' ' }, { id: 'all' }, null, { id: ' ' }, {}];
+  const { source, requests, storage } = load({}, () => categories);
+  assert.deepEqual(json(await source.getCategories({})), [
     { title: '书库', items: [{ title: '全部', target: { kind: 'category', id: 'all' } }] },
     { title: '分类', items: [
       { title: '收藏', target: { kind: 'category', id: 'static-cat' } },
@@ -269,100 +242,73 @@ test('Category page fetches server categories, preserves order and refreshes set
     ] },
   ]);
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].headers.Authorization, 'Bearer ' + Buffer.from('秘密-key').toString('base64'));
   assert.equal((await source.getSettings()).find(setting => setting.key === 'category').options.length, 4);
   assert.equal(JSON.stringify([...storage]).includes(ID), false);
-  assert.equal(JSON.stringify([...storage]).includes('秘密'), false);
   categories = [{ id: 'new-cat', name: '新分类' }];
   assert.equal((await source.getCategories({}))[1].items[0].title, '新分类');
-  assert.equal(requests.length, 2);
+  categories = [];
+  assert.equal((await source.getCategories({})).length, 1);
 });
 
-test('Category entry overrides saved category and works after runtime recreation with pagination', async () => {
-  const { source, values, requests } = load({ category: 'saved-cat', sort: 'title:desc' }, () => ({
-    data: [archive()], recordsFiltered: 3,
-  }));
+test('category refresh failures preserve previous cache for directory and connection check', async () => {
+  const old = { base: 'https://lrr.example/library', items: [{ value: 'saved', label: 'Saved' }] };
+  for (const [response, expected] of [[{ status: 401, body: {} }, 'loginRequired'], [{ status: 500, body: {} }, 'requestFailed'], [{ status: 200, body: {} }, 'invalidData']]) {
+    for (const method of ['getCategories', 'onAction']) {
+      const store = new Map([['categories', old]]);
+      const { source } = load({}, url => url.pathname.endsWith('/categories') ? response : { data: [], recordsFiltered: 0 }, store);
+      await rejectsCode(() => source[method]({ key: 'connect' }), expected);
+      assert.deepEqual(store.get('categories'), old);
+    }
+  }
+});
+
+test('category entry overrides saved category and directly addresses pages after runtime recreation', async () => {
+  const { source, values, requests } = load({ category: 'saved-cat', sort: 'title:desc' }, () => ({ data: [archive()], recordsFiltered: 100 }));
   const target = { kind: 'category', id: 'chosen & 中文' };
-  const first = await source.getList({ target });
-  const fresh = load({ category: 'different-saved-cat', sort: 'title:desc' }, () => ({
-    data: [archive(ID2)], recordsFiltered: 3,
-  }));
-  await fresh.source.getList({ target, cursor: first.nextCursor });
+  const fresh = load({ category: 'different-saved-cat', sort: 'title:desc' });
+  await fresh.source.getList({ target, page: 12 });
   const params = new URL(fresh.requests[0].url).searchParams;
   assert.equal(params.get('category'), target.id);
-  assert.equal(params.get('start'), '2');
+  assert.equal(params.get('start'), '22');
   assert.equal(params.get('sortby'), 'title');
   assert.equal(params.get('order'), 'desc');
   values.category = 'changed-saved-cat';
-  await source.getList({ target, cursor: first.nextCursor });
-  await source.getList({ target: { kind: 'category', id: 'all' } });
+  await source.getList({ target, page: 2 });
+  await source.getList({ target: { kind: 'category', id: 'all' }, page: 1 });
   assert.equal(new URL(requests.at(-1).url).searchParams.has('category'), false);
-  await source.getList({ target: { kind: 'library' } });
+  await source.getList({ target: library, page: 1 });
   assert.equal(new URL(requests.at(-1).url).searchParams.get('category'), 'changed-saved-cat');
-  await rejectsCode(() => source.getList({ target: { kind: 'category', id: 'another' }, cursor: first.nextCursor }), 'invalidData');
   for (const id of [undefined, null, '', ' ', 42]) {
-    await rejectsCode(() => source.getList({ target: { kind: 'category', id } }), 'invalidData');
+    await rejectsCode(() => source.getList({ target: { kind: 'category', id }, page: 1 }), 'invalidData');
   }
 });
 
-test('Empty server category directory still offers All', async () => {
-  const { source } = load({}, () => []);
-  assert.deepEqual(json(await source.getCategories({})), [
-    { title: '书库', items: [{ title: '全部', target: { kind: 'category', id: 'all' } }] },
-  ]);
-});
-
-test('Category page reports failures without replacing previous cache', async () => {
-  const old = { base: 'https://lrr.example/library', items: [{ value: 'saved', label: 'Saved' }] };
-  for (const [response, expected] of [
-    [{ status: 401, body: {} }, 'loginRequired'],
-    [{ status: 500, body: {} }, 'requestFailed'],
-    [{ status: 200, body: {} }, 'invalidData'],
-  ]) {
-    const store = new Map([['categories', old]]);
-    const { source } = load({}, () => response, store);
-    await rejectsCode(() => source.getCategories({}), expected);
-    assert.deepEqual(store.get('categories'), old);
-  }
-});
-
-test('anonymous public access sends no authorization, empty base URL does not prevent opening settings', async () => {
+test('anonymous access, UTF-8 Base64 padding, IPv6 and HTTP ports', async () => {
   const { source, requests } = load({ apiKey: '' });
-  await source.search({ query: '' });
+  await source.search({ query: '', page: 1 });
   assert.deepEqual(requests[0].headers, {});
-  const unset = load({ baseUrl: '' });
-  await unset.source.getSettings();
-  await rejectsCode(() => unset.source.search({ query: '' }), 'requestFailed');
-  assert.equal(unset.requests.length, 0);
-});
-
-test('ASCII Base64 padding and IPv6, HTTP, default ports, non-default ports', async () => {
   for (const key of ['a', 'ab', 'abc', 'abcd', 'HEATHEN', '🙂']) {
-    const { source, requests } = load({ baseUrl: 'HTTP://[::1]:8080/', apiKey: key });
-    await source.search({ query: '' });
-    assert.equal(requests[0].headers.Authorization, 'Bearer ' + Buffer.from(key).toString('base64'));
-    assert.equal(new URL(requests[0].url).origin, 'http://[::1]:8080');
+    const sample = load({ baseUrl: 'HTTP://[::1]:8080/', apiKey: key });
+    await sample.source.search({ query: '', page: 1 });
+    assert.equal(sample.requests[0].headers.Authorization, 'Bearer ' + Buffer.from(key).toString('base64'));
+    assert.equal(new URL(sample.requests[0].url).origin, 'http://[::1]:8080');
   }
-  const { source } = load({ baseUrl: 'https://LRR.example:443' });
-  assert.equal((await source.resolveCover({ url: 'https://lrr.example/api/cover' })).url, 'https://lrr.example/api/cover');
+  const normalized = load({ baseUrl: 'https://LRR.example:443' });
+  assert.equal((await normalized.source.resolveCover({ url: 'https://lrr.example/api/cover' })).url, 'https://lrr.example/api/cover');
 });
 
-test('invalid configuration is rejected before HTTP', async () => {
-  for (const baseUrl of ['example.org', 'file:///tmp', 'https://user:pass@lrr.example', 'https://lrr.example/api',
-    'https://lrr.example/?token=secret', 'https://lrr.example/#secret', 'https://lrr.example/../bad', 'https://lrr.example:99999', 'https://lrr.example/%2e%2e']) {
-    const { source, requests } = load({ baseUrl });
-    await rejectsCode(() => source.search({ query: '' }), 'requestFailed');
-    assert.equal(requests.length, 0, baseUrl);
+test('invalid configuration is rejected before HTTP, but settings still open', async () => {
+  for (const baseUrl of ['', 'example.org', 'file:///tmp', 'https://user:pass@lrr.example', 'https://lrr.example/api', 'https://lrr.example/?token=secret', 'https://lrr.example/#secret', 'https://lrr.example/../bad', 'https://lrr.example:99999', 'https://lrr.example/%2e%2e']) {
+    const { source, requests, infoRequests } = load({ baseUrl });
+    await source.getSettings();
+    await rejectsCode(() => source.search({ query: '', page: 1 }), 'requestFailed');
+    assert.equal(requests.length + infoRequests.length, 0, baseUrl);
   }
 });
 
 test('image URLs never send credentials to another origin, path prefix or stale server', async () => {
   const { source, requests } = load();
-  for (const url of ['https://evil.example/api/image', '//evil.example/image', 'javascript:alert(1)',
-    'https://lrr.example:8443/library/image', 'http://lrr.example/library/image',
-    'https://user:pass@lrr.example/library/image', '/outside/image', '../image',
-    '/library/../outside/image', 'https://lrr.example/library/%2e%2e/image',
-    'https://lrr.example/library%2f../image', 'https://lrr.example/library/evil\\image', '', null]) {
+  for (const url of ['https://evil.example/api/image', '//evil.example/image', 'javascript:alert(1)', 'https://lrr.example:8443/library/image', 'http://lrr.example/library/image', 'https://user:pass@lrr.example/library/image', '/outside/image', '../image', '/library/../outside/image', 'https://lrr.example/library/%2e%2e/image', 'https://lrr.example/library%2f../image', 'https://lrr.example/library/evil\\image', '', null]) {
     await rejectsCode(() => source.resolveCover({ url }), 'invalidData');
     await rejectsCode(() => source.resolveImage({ comicId: ID, chapterId: 'main', page: { path: url } }), 'invalidData');
   }
@@ -372,18 +318,18 @@ test('image URLs never send credentials to another origin, path prefix or stale 
 test('HTTP errors and API failures use host errors without leaking server data', async () => {
   for (const [status, expected] of [[401, 'loginRequired'], [403, 'loginRequired'], [404, 'notFound'], [204, 'requestFailed'], [500, 'requestFailed']]) {
     const { source } = load({}, () => ({ status, body: { error: 'server leaked secret' } }));
-    await assert.rejects(() => source.search({ query: '' }), error => error.code === expected && !error.message.includes('secret'));
+    await assert.rejects(() => source.search({ query: '', page: 12 }), error => error.code === expected && !error.message.includes('secret'));
   }
   for (const body of [{ success: 0 }, { error: 'server leaked secret' }]) {
     const { source } = load({}, () => body);
-    await rejectsCode(() => source.search({ query: '' }), 'requestFailed');
+    await rejectsCode(() => source.search({ query: '', page: 1 }), 'requestFailed');
   }
 });
 
-test('malformed data is rejected rather than silently returning an empty library or dropping pages', async () => {
+test('malformed data is rejected rather than silently dropping pages', async () => {
   for (const body of ['<html>login</html>', {}, { data: [], recordsFiltered: -1 }, { data: [], recordsFiltered: '10' }]) {
     const { source } = load({}, () => body);
-    await rejectsCode(() => source.search({ query: '' }), 'invalidData');
+    await rejectsCode(() => source.search({ query: '', page: 1 }), 'invalidData');
   }
   for (const pages of [[], null, [''], ['/api/page', null]]) {
     const { source } = load({}, () => ({ pages }));

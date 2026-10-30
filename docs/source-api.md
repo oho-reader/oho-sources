@@ -29,11 +29,11 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | hook | 参数 | 返回 | 必需 |
 |---|---|---|---|
 | `getComic` | `{comicId}` | Comic | 是 |
-| `getChapters` | `{comicId,cursor:null\|string}` | Page<Chapter> | 是 |
+| `getChapters` | `{comicId,cursor:null\|string}` | ChapterPage | 是 |
 | `getChapter` | `{comicId,chapterId}` | ReadingChapter | 是 |
 | `resolveImage` | `{comicId,chapterId,pageIndex,page}` | ImageRequest | 是 |
-| `search` | `{query,cursor,filters}` | Page<Comic> | 否 |
-| `getList` | `{target,cursor,filters}` | Page<Comic> | 否 |
+| `search` | `{query,page,filters}` | ComicPage | 否 |
+| `getList` | `{target,page,filters}` | ComicPage | 否 |
 | `getCategories` | `{}` | CategoryGroup[] | 否；实现时必须有 getList |
 | `resolveCover` | `{url}` | ImageRequest | 否 |
 | `transformImage` | `{bytes,context}` | Uint8Array，最终编码图片 | 否 |
@@ -62,10 +62,19 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 ```
 
 ```js
-// Page<T>：UI 仅保证前/后翻页，不保证任意跳页。
+// ComicPage：search/getList 使用页码直接寻址，不使用 cursor/nextCursor。
+{items: [], totalPages: 10}
+// 请求 page 必需，是从 1 开始的正整数。必须支持独立请求任意页，
+// 不依赖先请求前序页，不得通过逐页请求来实现跳页。
+// totalPages 可省略；提供时必须为正整数，表示列表总页数，不是图片数。
+// 总数未知时宿主只校验正整数并尝试请求，不以空页推断总页数。
+// 目标页无内容返回 items: []；站点报错则抛出相应错误，宿主如实展示。
+// 仅支持服务端游标且不能直接寻址的网站无法满足此列表契约。
+
+// ChapterPage：仅 getChapters 继续使用游标分页。
 {items: [], nextCursor: "opaque-token", totalPages: 10}
 // 初次 cursor 为 null；最后一页 nextCursor 必须为 null。
-// totalPages 可省略；表示列表分页总页数，不是图片数。
+// totalPages 可省略；提供时必须为正整数。
 
 // Chapter：目录项，不持久化完整目录。
 {id: "chapter-1", title: "Chapter 1", order: 1,
@@ -119,7 +128,7 @@ async getCategories() {
 - 可返回静态目录，也可在 hook 内请求网站动态生成；返回 `[]` 表示暂无分类。
 - 分组 `title`、入口 `title` 必须为非空字符串，`items` 必须为数组，`target` 必须为 JSON 对象。
 - 应用按 source 切换，按返回顺序展示分组与文字入口，不自动混入 `explore` 栏目。
-- 点击入口进入独立漫画列表；`target` 原样交给 `getList`，初始 `cursor:null`、`filters:{}`。
+- 点击入口进入独立漫画列表；`target` 原样交给 `getList`，初始 `page:1`、`filters:{}`。
 - 本次分类入口不声明筛选控件；分页、刷新、重试由应用负责。缺少 hook 的 source 显示空状态。
 - 不依赖 `getCategories` 留下的内存状态；单独调用 `getList` 也必须有效。
 
@@ -144,7 +153,7 @@ searchFilters: [
 - `key` 唯一且稳定，`label` 非空，`options` 非空且 `value` 为唯一非空字符串。`default` 如声明必须匹配选项；`enabled:false` 禁用该组交互。
 - 用户选择按 source 在本地保存；首次使用采用默认值，无默认值则不选中，`filters` 省略该 key。
 - 更新 source 后，已移除的 key 或 value 不会传入请求，无效选择回落到新默认值。
-- 搜索收到 `{query,cursor,filters}`，其中 `filters` 为 `{[key]: value}`；同一次搜索的分页、刷新和重试使用同一份选项快照。
+- 搜索收到 `{query,page,filters}`，其中 `filters` 为 `{[key]: value}`；同一次搜索的分页、刷新和重试使用同一份选项快照。
 - 切换 source 保留关键词和各自选项，不自动搜索；历史仅保存关键词，点击时使用当前 source 和选项。
 - source 在应用设置中拖动排序，搜索入口沿用顺序，只展示已启用且支持搜索的 source。
 
@@ -258,14 +267,13 @@ throw new oho.Error("requestFailed", "Website-specific failure"); // 普通失�
 final plugin = await sourceCatalog.load(sourceId); // 业务层不创建/销毁 JS 引擎
 final comic = await plugin.call('getComic', {'comicId': '42'});
 if (plugin.supports('search')) {
-  await plugin.call('search', {'query': 'demo', 'cursor': null, 'filters': {}});
+  await plugin.call('search', {'query': 'demo', 'page': 1, 'filters': {}});
 }
 ```
 
 ```powershell
-./tool/test.ps1                     # Windows：自动定位 jsf 包自带的 DLL
-./tool/test.ps1 test/models/sources_test.dart
-flutter test integration_test/source_loading_test.dart -d <android-or-ios-device>
-# 集成测试：原生引擎、HTTP、安全存储、重载、卸载。
-# 其他宿主单元测试：先构建 jsf 原生库，设置 JSF_LIBRARY_PATH，再 flutter test。
+flutter test
+# 漫画源相关应用测试必须注入可跨平台运行的 fake SourceRuntime，
+# 不启动真实 JS 引擎，不依赖 JSF 原生动态库。
+# 本漫画源仓库的 Node.js 测试：node --test tests/*.test.cjs。
 ```

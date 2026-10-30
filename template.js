@@ -101,9 +101,10 @@ defineSource({
   },
 
   // Optional. Omit search/getList/explore when the website has no such capability.
-  async search({ query, cursor = null, filters = {} }) {
+  // `page` is a positive one-based integer; requests may arrive in any order.
+  async search({ query, page, filters = {} }) {
     const text = filters.field === "title" ? comic.title : `${comic.title} ${comic.id}`;
-    return { items: text.toLowerCase().includes(query.toLowerCase()) ? [comic] : [], nextCursor: null, totalPages: 1 };
+    return { items: page === 1 && text.toLowerCase().includes(query.toLowerCase()) ? [comic] : [], totalPages: 1 };
   },
 
   // Optional category directory. Can fetch website data here; requires getList.
@@ -120,8 +121,8 @@ defineSource({
     ];
   },
 
-  async getList({ target, cursor = null, filters = {} }) {
-    return { items: [comic], nextCursor: null, totalPages: 1 };
+  async getList({ target, page, filters = {} }) {
+    return { items: page === 1 ? [comic] : [], totalPages: 1 };
   },
 
   async resolveCover({ url }) {
