@@ -155,11 +155,11 @@ test('empty out-of-range page preserves server total and does not redirect', asy
 
 test('category, filters and query are correctly encoded and shared by browse/search', async () => {
   const { source, requests } = load({ category: 'cat-123', sort: 'title:asc', newOnly: true, untaggedOnly: true });
-  await source.search({ query: ' artist:"张 三" & ? ', page: 1 });
+  await source.search({ query: ' artist:"张 三" & ? ', page: 1, filters: { sort: 'title:asc', newOnly: 'true', untaggedOnly: 'true' } });
   await source.getList({ target: library, page: 1, filters: { sort: 'title:desc' } });
   const first = new URL(requests[0].url).searchParams;
   assert.equal(first.get('filter'), 'artist:"张 三" & ?');
-  assert.equal(first.get('category'), 'cat-123');
+  assert.equal(first.has('category'), false, 'saved global category must not affect search');
   assert.equal(first.get('newonly'), 'true');
   assert.equal(first.get('untaggedonly'), 'true');
   assert.equal(first.get('sortby'), 'title');
@@ -209,28 +209,24 @@ test('reading preserves page order and works after runtime recreation', async ()
   await rejectsCode(() => source.getComic({ comicId: 'TANK_1234567890' }), 'notFound');
 });
 
-test('settings load offline; connection test persists only category dropdown entries', async () => {
-  const { source, storage, values, requests } = load({}, url => url.pathname.endsWith('/categories')
-    ? [{ id: 'cat-1', name: '收藏', archives: [ID] }, { id: 'cat-1' }, { id: 'cat-2', name: '动态分类', search: 'artist:foo' }]
-    : { data: [], recordsFiltered: 0 });
-  assert.equal((await source.getSettings()).find(setting => setting.key === 'category').options.length, 1);
+test('settings contain only connection fields; testing never fetches categories or changes storage', async () => {
+  const { source, storage, requests } = load({}, url => {
+    assert.equal(url.pathname, '/library/api/search');
+    return { data: [], recordsFiltered: 0 };
+  });
+  assert.deepEqual(json(source.settings.map(setting => [setting.key, setting.label])), [
+    ['baseUrl', '服务器地址'], ['apiKey', 'API Key'], ['connect', '测试连接'],
+  ]);
   assert.equal(requests.length, 0);
-  assert.match((await source.onAction({ key: 'connect' })).message, /2 个分类/);
-  assert.deepEqual(storage.get('categories').items, [{ value: 'cat-1', label: '收藏' }, { value: 'cat-2', label: '动态分类' }]);
-  assert.equal(JSON.stringify([...storage]).includes('秘密'), false);
-  assert.equal(JSON.stringify([...storage]).includes(ID), false);
-  const fresh = load({}, undefined, storage);
-  assert.equal((await fresh.source.getSettings()).find(setting => setting.key === 'category').options.length, 3);
-  const anotherServer = load({ baseUrl: 'https://other.example' }, undefined, storage);
-  assert.equal((await anotherServer.source.getSettings()).find(setting => setting.key === 'category').options.length, 1);
-  values.category = 'removed-category';
-  assert.equal((await source.getSettings()).find(setting => setting.key === 'category').options.at(-1).value, 'removed-category');
-  await source.onSettingChanged({ key: 'baseUrl' });
-  assert.equal(storage.has('categories'), false);
+  assert.equal((await source.onAction({ key: 'connect' })).message, '连接成功');
+  assert.equal(requests.length, 1);
+  assert.equal(storage.size, 0);
+  assert.deepEqual(json(source.searchFilters), json(source.listFilters));
+  assert.deepEqual(json(source.listFilters.map(filter => filter.key)), ['sort', 'newOnly', 'untaggedOnly']);
   await rejectsCode(() => source.onAction({ key: 'unknown' }), 'unsupported');
 });
 
-test('category directory preserves order, refreshes cache, and empty directory still offers All', async () => {
+test('category directory preserves order without storing a cache, and empty directory still offers All', async () => {
   let categories = [{ id: 'static-cat', name: '收藏', archives: [ID] }, { id: 'dynamic-cat', name: ' 动态分类 ' }, { id: 'static-cat' }, { id: 'unnamed', name: ' ' }, { id: 'all' }, null, { id: ' ' }, {}];
   const { source, requests, storage } = load({}, () => categories);
   assert.deepEqual(json(await source.getCategories({})), [
@@ -242,21 +238,21 @@ test('category directory preserves order, refreshes cache, and empty directory s
     ] },
   ]);
   assert.equal(requests.length, 1);
-  assert.equal((await source.getSettings()).find(setting => setting.key === 'category').options.length, 4);
-  assert.equal(JSON.stringify([...storage]).includes(ID), false);
+  assert.equal(storage.size, 0);
   categories = [{ id: 'new-cat', name: '新分类' }];
   assert.equal((await source.getCategories({}))[1].items[0].title, '新分类');
   categories = [];
   assert.equal((await source.getCategories({})).length, 1);
 });
 
-test('category refresh failures preserve previous cache for directory and connection check', async () => {
+test('category failures do not mutate storage and do not affect connection testing', async () => {
   const old = { base: 'https://lrr.example/library', items: [{ value: 'saved', label: 'Saved' }] };
   for (const [response, expected] of [[{ status: 401, body: {} }, 'loginRequired'], [{ status: 500, body: {} }, 'requestFailed'], [{ status: 200, body: {} }, 'invalidData']]) {
     for (const method of ['getCategories', 'onAction']) {
       const store = new Map([['categories', old]]);
       const { source } = load({}, url => url.pathname.endsWith('/categories') ? response : { data: [], recordsFiltered: 0 }, store);
-      await rejectsCode(() => source[method]({ key: 'connect' }), expected);
+      if (method === 'getCategories') await rejectsCode(() => source[method]({ key: 'connect' }), expected);
+      else assert.equal((await source.onAction({ key: 'connect' })).message, '连接成功');
       assert.deepEqual(store.get('categories'), old);
     }
   }
@@ -266,7 +262,7 @@ test('category entry overrides saved category and directly addresses pages after
   const { source, values, requests } = load({ category: 'saved-cat', sort: 'title:desc' }, () => ({ data: [archive()], recordsFiltered: 100 }));
   const target = { kind: 'category', id: 'chosen & 中文' };
   const fresh = load({ category: 'different-saved-cat', sort: 'title:desc' });
-  await fresh.source.getList({ target, page: 12 });
+  await fresh.source.getList({ target, page: 12, filters: { sort: 'title:desc' } });
   const params = new URL(fresh.requests[0].url).searchParams;
   assert.equal(params.get('category'), target.id);
   assert.equal(params.get('start'), '22');
@@ -277,7 +273,8 @@ test('category entry overrides saved category and directly addresses pages after
   await source.getList({ target: { kind: 'category', id: 'all' }, page: 1 });
   assert.equal(new URL(requests.at(-1).url).searchParams.has('category'), false);
   await source.getList({ target: library, page: 1 });
-  assert.equal(new URL(requests.at(-1).url).searchParams.get('category'), 'changed-saved-cat');
+  assert.equal(new URL(requests.at(-1).url).searchParams.has('category'), false);
+  assert.equal(new URL(requests.at(-1).url).searchParams.get('sortby'), 'date_added', 'saved global sort is ignored');
   for (const id of [undefined, null, '', ' ', 42]) {
     await rejectsCode(() => source.getList({ target: { kind: 'category', id }, page: 1 }), 'invalidData');
   }
@@ -300,7 +297,7 @@ test('anonymous access, UTF-8 Base64 padding, IPv6 and HTTP ports', async () => 
 test('invalid configuration is rejected before HTTP, but settings still open', async () => {
   for (const baseUrl of ['', 'example.org', 'file:///tmp', 'https://user:pass@lrr.example', 'https://lrr.example/api', 'https://lrr.example/?token=secret', 'https://lrr.example/#secret', 'https://lrr.example/../bad', 'https://lrr.example:99999', 'https://lrr.example/%2e%2e']) {
     const { source, requests, infoRequests } = load({ baseUrl });
-    await source.getSettings();
+    assert.equal(source.settings.length, 3);
     await rejectsCode(() => source.search({ query: '', page: 1 }), 'requestFailed');
     assert.equal(requests.length + infoRequests.length, 0, baseUrl);
   }

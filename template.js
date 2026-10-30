@@ -49,6 +49,12 @@ defineSource({
     { key: "field", type: "dropdown", label: "Search options", default: "all",
       options: [{ value: "all", label: "All" }, { value: "title", label: "Title" }] },
   ],
+  // Shared by category result lists and explore columns without own filters.
+  // Choices are remembered separately from search and per explore column.
+  listFilters: [
+    { key: "sort", type: "dropdown", label: "Sort", default: "latest",
+      options: [{ value: "latest", label: "Latest" }, { value: "popular", label: "Popular" }] },
+  ],
   // Optional declarations; targets are passed unchanged to getList().
   explore: [
     {
@@ -129,21 +135,22 @@ defineSource({
     return { url, headers: { Referer: "https://example.org/" } };
   },
 
-  // Optional dynamic settings. Refresh after actions/settings changes.
+  // Optional dynamic settings. Evaluated when opening the settings page.
   async getSettings() {
-    const count = (await oho.storage.get("testCount")) || 0;
-    return [...settings, { key: "result", type: "text", label: "Test runs", value: String(count) }];
+    const token = await oho.settings.get("token");
+    return [...settings, { key: "status", type: "text", label: "Account", value: token ? "Configured" : "Guest" }];
   },
 
   async onAction({ key }) {
     if (key !== "test") throw new oho.Error("unsupported", "Unknown action");
-    const count = (await oho.storage.get("testCount")) || 0;
-    await oho.storage.set("testCount", count + 1);
+    // Runs in an isolated draft session. Read draft fields with oho.settings.get.
+    // Local writes do not persist; keep remote connection checks read-only.
     return { message: "Plugin is working" };
   },
 
   async onSettingChanged({ key, value }) {
-    // The value is already saved. Throwing reports failure; it does not roll back.
+    // All confirmed values are already saved. Throwing does not roll back.
+    // The host invalidates Explore and Category together after confirmation.
   },
 
   // Optional byte processing, invoked only when resolveImage returns `transform`.

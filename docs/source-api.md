@@ -129,7 +129,8 @@ async getCategories() {
 - 分组 `title`、入口 `title` 必须为非空字符串，`items` 必须为数组，`target` 必须为 JSON 对象。
 - 应用按 source 切换，按返回顺序展示分组与文字入口，不自动混入 `explore` 栏目。
 - 点击入口进入独立漫画列表；`target` 原样交给 `getList`，初始 `page:1`、`filters:{}`。
-- 本次分类入口不声明筛选控件；分页、刷新、重试由应用负责。缺少 hook 的 source 显示空状态。
+- 分类目录不提供手动刷新；设置确认后自动失效，返回分类页时重新加载。缺少 hook 的 source 显示空状态。
+- 分类结果列表的筛选控件由 `listFilters` 声明；选择按 source 单独保存，与搜索、探索独立。
 - 不依赖 `getCategories` 留下的内存状态；单独调用 `getList` 也必须有效。
 
 ## 搜索选项
@@ -157,6 +158,23 @@ searchFilters: [
 - 切换 source 保留关键词和各自选项，不自动搜索；历史仅保存关键词，点击时使用当前 source 和选项。
 - source 在应用设置中拖动排序，搜索入口沿用顺序，只展示已启用且支持搜索的 source。
 
+## 列表筛选
+
+在 `defineSource` 中声明可选的 `listFilters`，需要实现 `getList`。格式与 `searchFilters` 相同，只支持 `dropdown` 单选组。
+
+```js
+listFilters: [
+  {key: "sort", type: "dropdown", label: "排序", default: "new",
+   options: [{value: "new", label: "最新"}, {value: "popular", label: "热门"}]},
+],
+```
+
+- 探索与分类结果列表通过「筛选与排序」面板编辑，点击「应用」才生效，并从第一页重新请求。
+- 探索按栏目保存选择，分类结果按 source 保存；两者与搜索选项互不影响。
+- `explore[].filters` 如声明则覆盖该栏目的 `listFilters`。已有的 switch/textfield 默认值仍会传入，面板当前只展示 dropdown。
+- 分页、刷新、重试使用同一份筛选快照；移除的 key/value 不会传给 source，回落到新默认值。
+- 布尔条件可声明为字符串值 `"true"` / `"false"` 的单选组，由 source 转换成站点参数。
+
 ## 声明式栏目与设置
 
 ```js
@@ -180,13 +198,21 @@ defineSource({
   // dropdown value 为非空字符串；secret 仅用于 textfield。
   // 设置描述不入库；仅保存用户修改的值，未设置时使用 default。
   // getSettings 可动态返回项目，操作后宿主重新读取。
-  async onAction({key}) { /* key 为按钮 key */ },
+  async onAction({key}) {
+    // key 为按钮 key。宿主在隔离的草稿会话中调用，可读取未确认输入。
+    // 测试连接只测试连接，不加载分类或修改正式配置。
+  },
   async onSettingChanged({key,value}) {
-    // 值已经保存；抛错不会回滚。需要刷新站点状态可在这里处理。
+    // 用户已确认，整批值已经保存；抛错不会回滚。
+    // 探索和分类由宿主统一失效，无需 hook 主动刷新。
   },
   // ...必需的四个内容 hooks
 });
 ```
+
+- 设置页采用页内草稿编辑；「确认更改」批量校验、保存后统一使该 source 的浏览缓存失效，返回页面时自动重新加载。
+- 离开未确认的修改会提示放弃或继续编辑。测试失败不阻止确认。
+- 设置按钮在一次性 runtime 中运行，`oho.settings.get` 可见草稿值；本地 state、secrets、Cookie 写入不会影响正式会话。操作返回的 `message` 用于展示结果。网络请求仍可能影响远端，source 应将测试实现为只读检查。
 
 ## 宿主能力
 
