@@ -47,12 +47,16 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
   id: "42", title: "Title", // 必需；漫画身份为 (sourceId, id)
   coverUrl: "https://example.org/cover.jpg", // 可选；只存 URL，失败用默认封面
   tags: [ // 可选；作者也是 tag；不同 source 不合并
-    {kind: "author", name: "Author"},
-    {kind: "genre", name: "Adventure", target: {kind: "tag", id: "12"}},
+    {kind: "author", group: "作者", name: "Author"},
+    {kind: "genre", group: "题材", name: "Adventure", target: {kind: "tag", id: "12"}},
   ],
   description: "...", status: "ongoing", // 可选；status 为站点状态文本
 }
 // 字段省略：保留已有值。明确 null：清空可选字段。
+// kind/name：必需的非空字符串；kind 表示语义，不决定详情页分组。
+// group：可选非空字符串，由 source 自行定义显示名称，例如作者、题材、artist、parody。
+// 详情页按 group 首次出现顺序分组，组内保持返回顺序；省略 group 的项目归入「标签」。
+// 不同 source 的 group 不合并；宿主按组顺序分配适配主题的颜色，source 不指定颜色。
 // target：自定义 JSON 对象，原样交给 getList({target,...})。
 // 无 target：填入当前源搜索框；无搜索能力：只显示文字。
 ```
@@ -71,6 +75,9 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 // 第一页首项就是「开始阅读」的首章；分组不改变全局阅读顺序。
 // nextCursor 不得重复，空页必须结束分页。应用可按需加载后续目录。
 // 应用倒序展示前会补齐目录，不改变 getChapters 的升序契约。
+// 有 group 时应用补齐目录，按 group.id 分组并以 title 展示 Tab；组顺序为首次出现顺序。
+// 同一 group.id 应使用相同 title；未分组章节归入「默认」，全部未分组时隐藏 Tab。
+// 默认选中首组；各组独立排序、折叠与展开，分组不改变阅读器的全局阅读顺序。
 
 // ReadingChapter：先返回完整页面顺序；数组长度即页数，必须大于 0。
 {title: "Chapter 1", pages: [

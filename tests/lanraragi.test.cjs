@@ -178,6 +178,7 @@ test('metadata, namespaced tags, exact tag search, cover authentication and one 
   assert.equal(comic.description, '简介\n页数：3\n格式：cbz');
   assert.equal(comic.tags.length, 3);
   assert.equal(comic.tags[0].kind, 'author');
+  assert.deepEqual(json(comic.tags.map(tag => tag.group ?? null)), ['artist', 'language', null]);
   assert.equal(comic.tags[0].name, 'Jane Doe');
   assert.equal(comic.tags[0].target.query, '"artist:Jane Doe$"');
   const result = await source.getList({ target: comic.tags[0].target });

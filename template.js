@@ -30,8 +30,10 @@ const comic = {
   title: "Demo comic",
   coverUrl: "https://example.org/cover.jpg", // null clears the saved URL.
   tags: [
-    { kind: "author", name: "Example author" }, // No target: fill source search.
-    { kind: "genre", name: "Adventure", target: { kind: "tag", id: "adventure" } },
+    // group is a source-defined display label, independent of semantic kind.
+    // Omit group for ungrouped tags. Group/tag order is preserved by the host.
+    { kind: "author", group: "作者", name: "Example author" },
+    { kind: "genre", group: "题材", name: "Adventure", target: { kind: "tag", id: "adventure" } },
   ],
 };
 

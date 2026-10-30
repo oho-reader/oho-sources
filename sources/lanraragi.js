@@ -122,6 +122,7 @@ function toComic(item, config) {
     if (!name || namespace === "date_added" || namespace === "source" || raw.includes("://")) continue;
     tags.push({
       kind: namespace === "artist" ? "author" : namespace,
+      ...(colon > 0 ? { group: namespace } : {}),
       name,
       target: { kind: "tag", query: '"' + raw.replace(/"/g, "") + '$"' },
     });
