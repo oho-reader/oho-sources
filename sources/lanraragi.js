@@ -2,7 +2,7 @@
 {
   "id": "lanraragi",
   "name": "LANraragi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "apiVersion": 1,
   "description": "连接自建 LANraragi。每个压缩包作为一本漫画；分类页展示服务端分类。"
 }
@@ -87,11 +87,14 @@ async function connection() {
   return { base, origin: parsed.origin, prefix: parsed.path, headers };
 }
 
-async function request(config, path, params = {}) {
+async function request(config, path, params = {}, method = "GET") {
   const query = Object.keys(params).map(key => encodeURIComponent(key) + "=" + encodeURIComponent(String(params[key]))).join("&");
   const response = await oho.http.request({
-    url: config.base + "/api/" + path + (query ? "?" + query : ""),
-    method: "GET", headers: config.headers, responseType: "json",
+    url: config.base + "/api/" + path + (method === "GET" && query ? "?" + query : ""),
+    method,
+    headers: method === "GET" ? config.headers : { ...config.headers, "Content-Type": "application/x-www-form-urlencoded" },
+    ...(method !== "GET" ? { body: query } : {}),
+    responseType: "json",
   });
   // Do not include server bodies or URLs in errors: they may contain credentials.
   if (response.status === 401 || response.status === 403) fail("loginRequired", "LANraragi 拒绝访问，请检查 API Key 和服务器访问权限。");
@@ -132,6 +135,10 @@ function toComic(item, config) {
       target: { kind: "tag", query: '"' + raw.replace(/"/g, "") + '$"' },
     });
   }
+  if (Number.isInteger(item.pagecount) && item.pagecount > 0) tags.push({ kind: "pages", name: String(item.pagecount) });
+  if (typeof item.extension === "string" && item.extension) tags.push({ kind: "format", name: item.extension });
+  const dateTag = rawTags.map(value => value.trim()).find(value => /^date_added:\d+$/.test(value));
+  const added = dateTag ? new Date(Number(dateTag.slice(11)) * 1000) : null;
   const description = [];
   if (typeof item.summary === "string" && item.summary.trim()) description.push(item.summary.trim());
   if (Number.isInteger(item.pagecount) && item.pagecount >= 0) description.push("页数：" + item.pagecount);
@@ -142,6 +149,7 @@ function toComic(item, config) {
       || (typeof item.filename === "string" && item.filename.trim()) || item.arcid,
     coverUrl: config.base + "/api/archives/" + item.arcid + "/thumbnail",
     tags, description: description.join("\n"),
+    ...(added && Number.isFinite(added.getTime()) ? { addedAt: added.toISOString() } : {}),
   };
 }
 
@@ -232,9 +240,22 @@ function requireChapter(chapterId) {
   if (chapterId !== "main") fail("notFound", "章节不存在。");
 }
 
+async function changeMembers(folderId, comicIds, method) {
+  const config = await connection();
+  const path = "categories/" + encodeURIComponent(folderId);
+  const category = await request(config, path);
+  if (category.search) fail("unsupported", "动态分类由网站筛选规则决定，不能手动修改成员。");
+  if (!Array.isArray(comicIds)) fail("invalidData", "无效的漫画列表。");
+  for (const id of comicIds) {
+    requireArchive(id);
+    await request(config, path + "/" + id, {}, method);
+  }
+}
+
 // Top level contains declarations only; host operations happen inside hooks.
 defineSource({
   settings,
+  favorites: { create: true },
   searchFilters: filters,
   listFilters: filters,
   explore: [{ id: "library", title: "书库", target: { kind: "library" } }],
@@ -272,6 +293,50 @@ defineSource({
     if (target && target.kind === "library") return list("", page, filters);
     if (target && target.kind === "tag" && typeof target.query === "string") return list(target.query, page, filters);
     fail("unsupported", "不支持的书库栏目。");
+  },
+
+  async getFavoriteFolders() {
+    const config = await connection();
+    const categories = await request(config, "categories");
+    if (!Array.isArray(categories)) fail("invalidData", "LANraragi 分类列表格式错误。");
+    return categories.map(category => ({
+      id: category.id,
+      name: category.name || category.id,
+      ...(!category.search && Array.isArray(category.archives) ? { count: category.archives.filter(id => /^[0-9a-f]{40}$/.test(id)).length } : {}),
+      capabilities: ["rename", "delete", ...(!category.search ? ["add", "remove"] : [])],
+      sorts,
+    }));
+  },
+
+  async getFavoriteComics({ folderId, page, sort }) {
+    if (typeof folderId !== "string" || !folderId.trim()) fail("invalidData", "无效的收藏文件夹 ID。");
+    return list("", page, { sort: sort || "title:asc" }, folderId);
+  },
+
+  async createFavoriteFolder({ name }) {
+    if (typeof name !== "string" || !name.trim()) fail("invalidData", "名称不能为空。");
+    const result = await request(await connection(), "categories", { name: name.trim() }, "PUT");
+    return { id: result.category_id };
+  },
+
+  async renameFavoriteFolder({ folderId, name }) {
+    const config = await connection();
+    const path = "categories/" + encodeURIComponent(folderId);
+    const current = await request(config, path);
+    if (typeof name !== "string" || !name.trim()) fail("invalidData", "名称不能为空。");
+    await request(config, path, { name: name.trim(), pinned: current.pinned == 1 }, "PUT");
+  },
+
+  async deleteFavoriteFolder({ folderId }) {
+    await request(await connection(), "categories/" + encodeURIComponent(folderId), {}, "DELETE");
+  },
+
+  async addFavorite({ folderId, comicIds }) {
+    await changeMembers(folderId, comicIds, "PUT");
+  },
+
+  async removeFavorite({ folderId, comicIds }) {
+    await changeMembers(folderId, comicIds, "DELETE");
   },
 
   async getComic({ comicId }) {

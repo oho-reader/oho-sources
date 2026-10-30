@@ -174,9 +174,11 @@ test('metadata, namespaced tags, exact tag search, cover authentication and unch
   const comic = await source.getComic({ comicId: ID });
   assert.equal(comic.title, '测试漫画');
   assert.equal(comic.description, '简介\n页数：3\n格式：cbz');
-  assert.equal(comic.tags.length, 3);
+  assert.equal(comic.tags.length, 5);
+  assert.equal(comic.addedAt, '1970-01-01T00:02:03.000Z');
+  assert.deepEqual(json(comic.tags.slice(3)), [{ kind: 'pages', name: '3' }, { kind: 'format', name: 'cbz' }]);
   assert.equal(comic.tags[0].kind, 'author');
-  assert.deepEqual(json(comic.tags.map(tag => tag.group ?? null)), ['artist', 'language', null]);
+  assert.deepEqual(json(comic.tags.map(tag => tag.group ?? null)), ['artist', 'language', null, null, null]);
   assert.equal(comic.tags[0].name, 'Jane Doe');
   assert.equal(comic.tags[0].target.query, '"artist:Jane Doe$"');
   const result = await source.getList({ target: comic.tags[0].target, page: 1 });
@@ -334,4 +336,59 @@ test('malformed data is rejected rather than silently dropping pages', async () 
   }
   const { source } = load({}, () => archive(ID2));
   await rejectsCode(() => source.getComic({ comicId: ID }), 'invalidData');
+});
+
+test('remote favorites expose real categories, server sorts, counts and readonly dynamic membership', async () => {
+  const { source } = load({}, () => [
+    { id: 'static', name: 'My books', archives: [ID, ID2, 'TANK_1234567890'], search: '' },
+    { id: 'dynamic', name: 'Rule', archives: [], search: 'artist:test' },
+  ]);
+  assert.deepEqual(json(source.favorites), { create: true });
+  const folders = await source.getFavoriteFolders();
+  assert.equal(folders[0].count, 2);
+  assert.deepEqual(json(folders[0].capabilities), ['rename', 'delete', 'add', 'remove']);
+  assert.deepEqual(json(folders[1].capabilities), ['rename', 'delete']);
+  assert.equal(Object.hasOwn(folders[1], 'count'), false);
+  assert.ok(folders[0].sorts.some(sort => sort.value === 'title:asc'));
+});
+
+test('favorite reads paginate directly and forward only server supported ordering', async () => {
+  const { source, requests } = load({}, () => ({ data: [archive()], recordsFiltered: 5 }));
+  const page = await source.getFavoriteComics({ folderId: 'folder /?', page: 3, sort: 'title:desc' });
+  assert.equal(page.totalPages, 3);
+  const params = new URL(requests[0].url).searchParams;
+  assert.equal(params.get('category'), 'folder /?');
+  assert.equal(params.get('start'), '4');
+  assert.equal(params.get('sortby'), 'title');
+  assert.equal(params.get('order'), 'desc');
+  await rejectsCode(() => source.getFavoriteComics({ folderId: 'x', page: 1, sort: 'custom' }), 'invalidData');
+});
+
+test('favorite mutations use authenticated form requests and preserve pinned category on rename', async () => {
+  const { source, requests } = load({}, (url, request) => {
+    if (request.method === 'GET') return { id: 'folder', search: '', pinned: 1 };
+    return { success: 1, category_id: 'new-folder' };
+  });
+  assert.deepEqual(json(await source.createFavoriteFolder({ name: 'New & 漫画' })), { id: 'new-folder' });
+  await source.renameFavoriteFolder({ folderId: 'folder', name: 'Renamed' });
+  await source.addFavorite({ folderId: 'folder', comicIds: [ID, ID2] });
+  await source.removeFavorite({ folderId: 'folder', comicIds: [ID] });
+  await source.deleteFavoriteFolder({ folderId: 'folder' });
+  const writes = requests.filter(request => request.method !== 'GET');
+  assert.deepEqual(writes.map(request => request.method), ['PUT', 'PUT', 'PUT', 'PUT', 'DELETE', 'DELETE']);
+  assert.equal(new URLSearchParams(writes[0].body).get('name'), 'New & 漫画');
+  assert.equal(new URLSearchParams(writes[1].body).get('pinned'), 'true');
+  for (const request of writes) {
+    assert.ok(request.headers.Authorization);
+    assert.equal(request.headers['Content-Type'], 'application/x-www-form-urlencoded');
+  }
+  assert.ok(writes[2].url.endsWith('/categories/folder/' + ID));
+});
+
+test('dynamic favorites reject member writes and remote errors are not hidden', async () => {
+  const dynamic = load({}, () => ({ search: 'artist:test' }));
+  await rejectsCode(() => dynamic.source.addFavorite({ folderId: 'dynamic', comicIds: [ID] }), 'unsupported');
+  assert.equal(dynamic.requests.length, 1);
+  const failed = load({}, () => ({ status: 423, body: { error: 'locked' } }));
+  await rejectsCode(() => failed.source.deleteFavoriteFolder({ folderId: 'locked' }), 'requestFailed');
 });

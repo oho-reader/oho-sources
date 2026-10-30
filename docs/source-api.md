@@ -40,6 +40,14 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `getSettings` | `{}` | Setting[]；替代静态 settings | 否 |
 | `onAction` | `{key}` | `null` 或 `{message?}` | 有按钮时必需 |
 | `onSettingChanged` | `{key,value}` | null | 否 |
+| `getFavoriteFolders` | `{}` | FavoriteFolder[] | 声明 favorites 时必需 |
+| `getFavoriteComics` | `{folderId,page,sort?}` | FavoriteComicPage | 声明 favorites 时必需 |
+| `createFavoriteFolder` | `{name}` | `{id}` | favorites.create 为 true 时必需 |
+| `renameFavoriteFolder` | `{folderId,name}` | null | 文件夹支持 rename 时必需 |
+| `deleteFavoriteFolder` | `{folderId}` | null | 文件夹支持 delete 时必需 |
+| `addFavorite` / `removeFavorite` | `{folderId,comicIds}` | null | 文件夹支持 add / remove 时必需 |
+| `reorderFavoriteFolders` | `{folderIds}` | null | favorites.reorderFolders 为 true 时必需 |
+| `reorderFavoriteComics` | `{folderId,comicIds}` | null | 文件夹支持 reorder 时必需 |
 
 ```js
 // Comic：列表为摘要；详情也使用同一结构。
@@ -108,6 +116,31 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 // URL 可临时有效；应允许再次调用 resolveImage 获取最新地址。
 // 封面不持久缓存，source 卸载或请求失败时允许显示默认封面。
 ```
+
+## 网络收藏
+
+```js
+favorites: {create: true, reorderFolders: false}, // 可选；省略则不显示网络收藏入口
+async getFavoriteFolders() {
+  return [{id: "favorites", name: "收藏", count: 12,
+    capabilities: ["rename", "delete", "add", "remove"],
+    sorts: [{value: "title:asc", label: "标题升序"}]}];
+}
+async getFavoriteComics({folderId, page, sort}) {
+  return {items: [{id: "42", title: "Title", addedAt: "2026-10-30T00:00:00Z"}], totalPages: 1};
+}
+```
+
+- 网络收藏与设备本地收藏独立，不自动双向同步；复用 source 的设置、认证、错误与生命周期。
+- 文件夹 id 唯一且稳定；name 非空；count 可选非负整数。文件夹按服务器返回顺序展示。
+- capabilities 可选，允许 rename/delete/add/remove/reorder；每项必须实现对应 hook。动态分类可只读成员，仅开放重命名和删除。
+- sorts 可选，value 唯一非空，label 非空；sort 原样传入 source。省略 sort 使用网站默认顺序。宿主不使用本地排序覆盖网络顺序。
+- 只有网站可持久化夹内顺序时才声明 reorder，只有网站可持久化文件夹顺序时才声明 reorderFolders。排序参数是完整 ID 序列。
+- FavoriteComicPage 使用 ComicPage 漫画结构和从 1 开始的直接页码；**totalPages 必需且至少为 1**，空收藏返回 items:[]、totalPages:1。宿主补齐分页后进行本地阅读状态筛选和文件夹内搜索，不把筛选后的部分列表传给排序操作。
+- 漫画可额外提供 addedAt（ISO 日期时间）；使用真实服务端日期，不捏造缺失值。LANraragi 使用漫画的 date_added 标签日期，而非不存在的分类成员加入日期。
+- 变更操作成功后返回，失败抛错，不吞掉网站错误；添加和移除成员应幂等。批量变更可能部分成功，宿主会提示并允许重试，不声称跨网站事务回滚。
+- 宿主的“转换为本地”读取整个网络收藏夹后，单次事务复制到新建或已有本地文件夹。按 (sourceId,id) 去重，使用复制时间，不改变远端，不保留持续同步关系；读取失败或取消不落地半成品。
+- 详情页收藏入口允许选择本地或网络目标；能力不支持的操作不显示。测试注入 fake SourceRuntime，不启动真实 JS 引擎。
 
 ## 分类目录
 
