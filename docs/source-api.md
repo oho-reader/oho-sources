@@ -116,6 +116,31 @@ async getCategories() {
 - 本次分类入口不声明筛选控件；分页、刷新、重试由应用负责。缺少 hook 的 source 显示空状态。
 - 不依赖 `getCategories` 留下的内存状态；单独调用 `getList` 也必须有效。
 
+## 搜索选项
+
+在 `defineSource` 中声明可选的 `searchFilters`，需要实现 `search`：
+
+```js
+searchFilters: [
+  {key: "field", type: "dropdown", label: "搜索选项", default: "all",
+   options: [
+     {value: "all", label: "全部"},
+     {value: "title", label: "名称"},
+     {value: "author", label: "作者"},
+   ]},
+  {key: "order", type: "dropdown", label: "排序",
+   options: [{value: "asc", label: "升序"}, {value: "desc", label: "降序"}]},
+],
+```
+
+- 每项为一个有标题的单选组，按声明顺序显示；当前只支持 `dropdown`，入口页呈现为按钮而非下拉框。
+- `key` 唯一且稳定，`label` 非空，`options` 非空且 `value` 为唯一非空字符串。`default` 如声明必须匹配选项；`enabled:false` 禁用该组交互。
+- 用户选择按 source 在本地保存；首次使用采用默认值，无默认值则不选中，`filters` 省略该 key。
+- 更新 source 后，已移除的 key 或 value 不会传入请求，无效选择回落到新默认值。
+- 搜索收到 `{query,cursor,filters}`，其中 `filters` 为 `{[key]: value}`；同一次搜索的分页、刷新和重试使用同一份选项快照。
+- 切换 source 保留关键词和各自选项，不自动搜索；历史仅保存关键词，点击时使用当前 source 和选项。
+- source 在应用设置中拖动排序，搜索入口沿用顺序，只展示已启用且支持搜索的 source。
+
 ## 声明式栏目与设置
 
 ```js

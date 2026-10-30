@@ -41,6 +41,12 @@ function requireComic(id) {
 
 defineSource({
   settings,
+  // Optional single-choice groups shown on the search entry page.
+  // Values are remembered per source and passed to search({filters}).
+  searchFilters: [
+    { key: "field", type: "dropdown", label: "Search options", default: "all",
+      options: [{ value: "all", label: "All" }, { value: "title", label: "Title" }] },
+  ],
   // Optional declarations; targets are passed unchanged to getList().
   explore: [
     {
@@ -94,7 +100,8 @@ defineSource({
 
   // Optional. Omit search/getList/explore when the website has no such capability.
   async search({ query, cursor = null, filters = {} }) {
-    return { items: query.toLowerCase().includes("demo") ? [comic] : [], nextCursor: null, totalPages: 1 };
+    const text = filters.field === "title" ? comic.title : `${comic.title} ${comic.id}`;
+    return { items: text.toLowerCase().includes(query.toLowerCase()) ? [comic] : [], nextCursor: null, totalPages: 1 };
   },
 
   // Optional category directory. Can fetch website data here; requires getList.
