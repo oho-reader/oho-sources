@@ -165,14 +165,15 @@ defineSource({
 
   async onAction({ key }) {
     if (key !== "test") throw new oho.Error("unsupported", "Unknown action");
-    // Runs in an isolated draft session. Read draft fields with oho.settings.get.
-    // Local writes do not persist; keep remote connection checks read-only.
+    // Uses the active session and saved settings; local writes persist immediately.
+    // Connection tests are optional. Keep remote connection checks read-only.
     return { message: "Plugin is working" };
   },
 
   async onSettingChanged({ key, value }) {
-    // All confirmed values are already saved. Throwing does not roll back.
-    // The host invalidates Explore and Category together after confirmation.
+    // This individual value is already saved. Throwing does not roll back.
+    // Decide here whether changing a server/CDN requires clearing credentials.
+    // The host invalidates browsing caches after saves and button actions.
   },
 
   // Optional byte processing, invoked only when resolveImage returns `transform`.
@@ -188,6 +189,26 @@ defineSource({
 // });
 // if (response.status === 401) throw new oho.Error("loginRequired", "Please log in");
 // return response.body;
+//
+// Optional WebView login: add a settings button and handle its key in onAction.
+// Each open starts clean, then discards all browser data. No Cookie auto-sync.
+// const auth = await oho.webview.open({
+//   url: "https://example.org/login", title: "Login",
+//   completionScript: `
+//     const token = localStorage.getItem("access_token");
+//     return token ? {token} : null;
+//   `,
+// });
+// Validate credentials before persisting; no extra user confirmation is needed.
+// await oho.secrets.set("accessToken", auth.result.token);
+// Without completionScript the user taps Done; auth.result is null.
+// Native cookies include HttpOnly values; metadata may be absent on older WebViews.
+// Choose only the website credentials needed by your HTTP requests:
+// const target = "https://example.org/login";
+// const cookies = auth.cookies.filter(cookie => cookie.url === target);
+// await oho.cookies.set(target, cookies);
+// auth.userAgent can be reused in request headers if the website requires it.
+// Close => cancelled; background open => verificationRequired; do not retry writes blindly.
 //
 // HTML parsing example:
 // const nodes = await oho.html.select(response.body, ".comic a");

@@ -2,7 +2,7 @@
 {
   "id": "lanraragi",
   "name": "LANraragi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "apiVersion": 1,
   "description": "连接自建 LANraragi，支持 Tankoubon、文件内 TOC 章节及按文件分组阅读和下载。"
 }
@@ -163,7 +163,7 @@ function toComic(item, config) {
   };
 }
 
-// Category directories are loaded after confirmed connection settings change.
+// Settings save individually; categories are loaded only when browsing needs them.
 async function loadCategories(config) {
   const categories = await request(config, "categories");
   if (!Array.isArray(categories)) fail("invalidData", "LANraragi 分类列表格式错误。");
@@ -350,7 +350,8 @@ defineSource({
   async onAction({ key }) {
     if (key !== "connect") fail("unsupported", "未知操作。");
     const config = await connection();
-    // Test authentication and the actual browse endpoint, including No-Fun Mode.
+    // Optional connection check using the already saved server address/API Key.
+    // Test the actual browse endpoint, including No-Fun Mode; keep this read-only.
     // Do not fetch categories or mutate settings/storage here.
     const result = await request(config, "search", { start: 0, groupby_tanks: true });
     if (!Array.isArray(result.data)) fail("invalidData", "LANraragi 搜索结果格式错误。");

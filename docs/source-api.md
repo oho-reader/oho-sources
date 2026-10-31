@@ -235,20 +235,22 @@ defineSource({
   // 设置描述不入库；仅保存用户修改的值，未设置时使用 default。
   // getSettings 可动态返回项目，操作后宿主重新读取。
   async onAction({key}) {
-    // key 为按钮 key。宿主在隔离的草稿会话中调用，可读取未确认输入。
-    // 测试连接只测试连接，不加载分类或修改正式配置。
+    // key 为按钮 key。使用正式会话，Cookie、state、secrets 写入立即持久化。
+    // 可实现登录、退出登录或可选的测试连接；测试连接应保持远端只读。
   },
   async onSettingChanged({key,value}) {
-    // 用户已确认，整批值已经保存；抛错不会回滚。
+    // 当前设置项已经保存；抛错不会回滚。
     // 探索和分类由宿主统一失效，无需 hook 主动刷新。
   },
   // ...必需的四个内容 hooks
 });
 ```
 
-- 设置页采用页内草稿编辑；「确认更改」批量校验、保存后统一使该 source 的浏览缓存失效，返回页面时自动重新加载。
-- 离开未确认的修改会提示放弃或继续编辑。测试失败不阻止确认。
-- 设置按钮在一次性 runtime 中运行，`oho.settings.get` 可见草稿值；本地 state、secrets、Cookie 写入不会影响正式会话。操作返回的 `message` 用于展示结果。网络请求仍可能影响远端，source 应将测试实现为只读检查。
+- 设置逐项生效，没有草稿或全局确认。textfield 平时显示当前值，点击编辑后弹窗输入、确认保存；switch/dropdown 选择后立即保存。
+- secret 文本仅显示「已设置 / 未设置」，编辑时不回显旧值，确认空字符串可清除。
+- 设置按钮在正式 runtime 中运行，读取已经保存的设置，写入 Cookie、state、secrets 无需额外确认。操作返回的 `message` 用于展示结果。测试连接完全可选，不是设置保存的前置条件。
+- 每次设置保存或按钮操作结束后，宿主使该 source 浏览缓存失效，并重新读取动态设置。返回内容页时重新加载；后续 hook/操作失败不回滚已保存的值或凭据。
+- 修改服务器地址、CDN 等设置是否清理既有凭据，由 source 的 `onSettingChanged` 判断，宿主不自动清理。
 
 ## 宿主能力
 
@@ -289,17 +291,41 @@ await oho.cookies.clear();
 await oho.log("Diagnostic message"); // 不输出密码、token、Cookie
 ```
 
+### 临时 WebView 登录与验证（Android / iOS）
+
+```js
+const auth = await oho.webview.open({
+  url: "https://example.org/login",
+  title: "Login", // 可选
+  // 可选的同步 JavaScript 函数体，在当前主页面执行。
+  // 页面加载后及每秒检查：null 表示继续等待，JSON 对象表示完成。
+  completionScript: `
+    const token = localStorage.getItem("access_token");
+    return token ? {token} : null;
+  `,
+});
+// => {url, result: {token: "..."}, cookies: [{url,name,value,domain?,path?,
+//      secure?,httpOnly?,expires?}], userAgent: "..."}
+// auth.result 是脚本返回值；未提供 completionScript 时为 null。
+await oho.secrets.set("accessToken", auth.result.token);
+// Cookie 不会自动导入请求层，按网站需要选择后保存：
+const target = "https://example.org/login";
+await oho.cookies.set(target, auth.cookies.filter(cookie => cookie.url === target));
+```
+
+- 每次都是空白临时会话，不导入 source Cookie，不共享外部浏览器登录态；完成、取消或源关闭后销毁窗口并清理网页 Cookie、缓存与存储。不会保存网页会话，后续 API 请求使用 source 自行持久化的凭据。
+- `completionScript` 是函数体，不是函数声明；不支持 Promise。只接受 null/undefined 或 JSON 对象。脚本结果、Cookie 等完整返回数据最多 256 KiB；脚本与参数合计最多 256 KiB。
+- 未提供脚本时，用户点击「完成」返回 Cookie 等结果；提供脚本时，「完成」会再检查脚本，返回 null 则继续等待。source 必须自行验证凭据是否有效，再写入 Cookie 存储或 secrets；宿主不宣称网站已登录成功。
+- Cookie 通过原生存储读取，包含 HttpOnly Cookie 的值。`url` 是读取该 Cookie 所用的网址，默认采集初始网址、访问过的主页面及这些站点根路径；同一 Cookie 可能出现在多个 URL 下。当前稳定插件实现下，Android 返回 url/name/value，iOS 另含 domain/path；secure/httpOnly/expires 等属性不提供，缺失不表示 false。source 应按网站约定补充属性（例如 HTTPS 登录 Cookie 的 secure:true 和已知 path），避免扩大凭据使用范围。
+- 窗口显示当前域名，提供网页后退、刷新、关闭和完成；允许 HTTP(S) 跳转，不接受 URL 内嵌账号密码、其他协议、文件访问或网页原生权限。没有域名白名单配置，脚本在当前主页面执行；只导入可信 source，不记录凭据日志。
+- 用户关闭（包括系统返回）抛 `cancelled`，不返回认证结果；禁用、卸载 source 或应用依赖关闭也会取消交互。同一时刻只允许一个窗口，其他调用返回 `busy`。
+- 仅前台可打开，后台调用返回 `verificationRequired`，提示回前台重试，不自动排队弹窗；已打开窗口切后台会停止完成检查，回前台继续。等待 WebView 期间暂停该 source runtime 的 hook 等待计时，完成后继续原剩余时间。
+- source 可在 `onAction` 主动登录，也可在请求 hook 判断登录失效或网站验证后调用，成功后自行继续/重试；宿主不自动识别 Cloudflare、不自动重放请求。后台下载不弹窗。
+- Cloudflare 等可能绑定 User-Agent、IP 或浏览器特征，返回 `userAgent` 供 source 按需要用于后续请求，但不保证所有验证都能通过或凭据可复用。不会自动破解挑战。
+
 ### 预留能力：尚未连接，当前返回 unsupported
 
 ```js
-await oho.webview.open({
-  url: "https://example.org/login",
-  title: "Login", // 可选
-  completionScript: "/* 每次检查执行；未完成返回 null；完成返回 JSON 对象 */",
-});
-// 未来由可见 WebView 执行脚本和完成判断，宿主衔接同源 Cookie。
-// 用户关闭 => cancelled；后台 => 等待前台处理，不自动弹窗。
-
 await oho.image.compose({
   bytes, width: 800, height: 1200,
   pieces: [{sx:0,sy:0,width:400,height:600,dx:400,dy:600}],
@@ -316,7 +342,7 @@ throw new oho.Error("requestFailed", "Website-specific failure"); // 普通失�
 ```
 
 - 宿主错误还包括：`unsupported`、`cancelled`、`timeout`、`networkError`、`invalidData`、`limitExceeded`。
-- 每个 source 独立 worker/runtime；JS heap 64 MiB，单次同步执行 2 秒，hook 总等待 30 秒。
+- 每个 source 独立 worker/runtime；JS heap 64 MiB，单次同步执行 2 秒，hook 总等待 30 秒（不含显式 WebView 交互等待）。
 - 总等待超时关闭 runtime；后续由 `SourceCatalog.load(id)` 重建。未保存的全局状态会丢失。
 - 内存限制不覆盖 Dart/网络；此机制不是绝对安全沙箱，只导入可信源。
 - 禁用停止调用但保留配置；卸载删除脚本、配置、凭据、Cookie，保留收藏/历史/下载。
