@@ -67,6 +67,7 @@ const library = { kind: 'library' };
 test('valid manifest, one registration, no top-level I/O, required hooks', () => {
   const manifest = JSON.parse(code.match(/\/\* @oho-source\s*([\s\S]*?)\*\//)[1]);
   assert.equal(manifest.id, 'lanraragi');
+  assert.equal(manifest.version, '0.1.0');
   assert.equal(manifest.apiVersion, 1);
   const { source } = load();
   for (const name of ['getComic', 'getChapters', 'getChapter', 'resolveImage']) assert.equal(typeof source[name], 'function');
@@ -173,12 +174,12 @@ test('metadata, namespaced tags, exact tag search, cover authentication and unch
   const { source } = load({}, url => url.pathname.endsWith('/metadata') ? archive() : { data: [], recordsFiltered: 0 });
   const comic = await source.getComic({ comicId: ID });
   assert.equal(comic.title, '测试漫画');
-  assert.equal(comic.description, '简介\n页数：3\n格式：cbz');
+  assert.equal(comic.description, '简介');
   assert.equal(comic.tags.length, 5);
   assert.equal(comic.addedAt, '1970-01-01T00:02:03.000Z');
-  assert.deepEqual(json(comic.tags.slice(3)), [{ kind: 'pages', name: '3' }, { kind: 'format', name: 'cbz' }]);
+  assert.deepEqual(json(comic.tags.slice(3)), [{ kind: 'pages', group: '页数', name: '3' }, { kind: 'format', group: '文件类型', name: 'cbz' }]);
   assert.equal(comic.tags[0].kind, 'author');
-  assert.deepEqual(json(comic.tags.map(tag => tag.group ?? null)), ['artist', 'language', null, null, null]);
+  assert.deepEqual(json(comic.tags.map(tag => tag.group ?? null)), ['artist', 'language', null, '页数', '文件类型']);
   assert.equal(comic.tags[0].name, 'Jane Doe');
   assert.equal(comic.tags[0].target.query, '"artist:Jane Doe$"');
   const result = await source.getList({ target: comic.tags[0].target, page: 1 });
@@ -191,6 +192,31 @@ test('metadata, namespaced tags, exact tag search, cover authentication and unch
   await rejectsCode(() => source.getChapters({ comicId: ID, cursor: 'unexpected' }), 'invalidData');
   const fresh = load({}, () => archive());
   assert.deepEqual(json(await fresh.source.getChapters({ comicId: ID })), json(chapters));
+});
+
+test('description only uses a nonblank summary and clears absent summaries', async () => {
+  for (const summary of [undefined, null, '', '  \n ', 42, '  Server summary\nSecond line  ']) {
+    const item = { ...archive(), summary };
+    const { source } = load({}, url => url.pathname.endsWith('/metadata')
+      ? item : { data: [item], recordsFiltered: 1 });
+    const expected = typeof summary === 'string' && summary.trim() ? summary.trim() : null;
+    const detail = await source.getComic({ comicId: ID });
+    const listed = (await source.search({ query: '', page: 1 })).items[0];
+    for (const comic of [detail, listed]) {
+      assert.equal(comic.description, expected);
+      assert.deepEqual(json(comic.tags.filter(tag => ['pages', 'format'].includes(tag.kind))), [
+        { kind: 'pages', group: '页数', name: '3' },
+        { kind: 'format', group: '文件类型', name: 'cbz' },
+      ]);
+    }
+  }
+});
+
+test('missing archive facts do not create synthetic description or metadata tags', async () => {
+  const { source } = load({}, () => ({ ...archive(), summary: null, pagecount: undefined, extension: '  ' }));
+  const comic = await source.getComic({ comicId: ID });
+  assert.equal(comic.description, null);
+  assert.equal(comic.tags.some(tag => ['pages', 'format'].includes(tag.kind)), false);
 });
 
 test('reading preserves page order and works after runtime recreation', async () => {

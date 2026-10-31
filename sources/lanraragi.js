@@ -2,7 +2,7 @@
 {
   "id": "lanraragi",
   "name": "LANraragi",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "apiVersion": 1,
   "description": "连接自建 LANraragi。每个压缩包作为一本漫画；分类页展示服务端分类。"
 }
@@ -135,20 +135,17 @@ function toComic(item, config) {
       target: { kind: "tag", query: '"' + raw.replace(/"/g, "") + '$"' },
     });
   }
-  if (Number.isInteger(item.pagecount) && item.pagecount > 0) tags.push({ kind: "pages", name: String(item.pagecount) });
-  if (typeof item.extension === "string" && item.extension) tags.push({ kind: "format", name: item.extension });
+  if (Number.isInteger(item.pagecount) && item.pagecount > 0) tags.push({ kind: "pages", group: "页数", name: String(item.pagecount) });
+  if (typeof item.extension === "string" && item.extension.trim()) tags.push({ kind: "format", group: "文件类型", name: item.extension.trim() });
   const dateTag = rawTags.map(value => value.trim()).find(value => /^date_added:\d+$/.test(value));
   const added = dateTag ? new Date(Number(dateTag.slice(11)) * 1000) : null;
-  const description = [];
-  if (typeof item.summary === "string" && item.summary.trim()) description.push(item.summary.trim());
-  if (Number.isInteger(item.pagecount) && item.pagecount >= 0) description.push("页数：" + item.pagecount);
-  if (typeof item.extension === "string" && item.extension) description.push("格式：" + item.extension);
+  const description = typeof item.summary === "string" ? item.summary.trim() : "";
   return {
     id: item.arcid,
     title: (typeof item.title === "string" && item.title.trim())
       || (typeof item.filename === "string" && item.filename.trim()) || item.arcid,
     coverUrl: config.base + "/api/archives/" + item.arcid + "/thumbnail",
-    tags, description: description.join("\n"),
+    tags, description: description || null,
     ...(added && Number.isFinite(added.getTime()) ? { addedAt: added.toISOString() } : {}),
   };
 }
