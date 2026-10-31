@@ -67,7 +67,7 @@ const library = { kind: 'library' };
 test('valid manifest, one registration, no top-level I/O, required hooks', () => {
   const manifest = JSON.parse(code.match(/\/\* @oho-source\s*([\s\S]*?)\*\//)[1]);
   assert.equal(manifest.id, 'lanraragi');
-  assert.equal(manifest.version, '0.1.1');
+  assert.equal(manifest.version, '0.2.0');
   assert.equal(manifest.apiVersion, 1);
   const { source } = load();
   for (const name of ['getComic', 'getChapters', 'getChapter', 'resolveImage']) assert.equal(typeof source[name], 'function');
@@ -93,7 +93,7 @@ test('UTF-8 authentication, prefix and direct page requests including short fina
   for (const request of requests) {
     assert.equal(request.headers.Authorization, 'Bearer ' + Buffer.from('秘密-key').toString('base64'));
     const params = new URL(request.url).searchParams;
-    assert.equal(params.get('groupby_tanks'), 'false');
+    assert.equal(params.get('groupby_tanks'), 'true');
     assert.equal(params.get('sortby'), 'date_added');
     assert.equal(params.get('order'), 'desc');
   }
@@ -230,6 +230,7 @@ test('missing archive facts do not create synthetic description or metadata tags
 test('reading preserves page order and works after runtime recreation', async () => {
   const paths = ['/api/archives/' + ID + '/page?path=001%20a.jpg', 'api/archives/' + ID + '/page?path=002.jpg', 'https://lrr.example/library/api/archives/' + ID + '/page?path=003.jpg'];
   const { source } = load({}, url => {
+    if (url.pathname.endsWith('/metadata')) return archive();
     assert.equal(url.searchParams.get('force'), 'false');
     return { pages: paths, job: 1 };
   });
@@ -242,7 +243,7 @@ test('reading preserves page order and works after runtime recreation', async ()
     assert.equal(image.headers.Authorization, 'Bearer ' + Buffer.from('updated-key').toString('base64'));
   }
   await rejectsCode(() => source.getChapter({ comicId: ID, chapterId: 'other' }), 'notFound');
-  await rejectsCode(() => source.getComic({ comicId: 'TANK_1234567890' }), 'notFound');
+  await rejectsCode(() => source.getComic({ comicId: 'TANK_invalid' }), 'notFound');
 });
 
 test('settings contain only connection fields; testing never fetches categories or changes storage', async () => {
@@ -365,7 +366,7 @@ test('malformed data is rejected rather than silently dropping pages', async () 
     await rejectsCode(() => source.search({ query: '', page: 1 }), 'invalidData');
   }
   for (const pages of [[], null, [''], ['/api/page', null]]) {
-    const { source } = load({}, () => ({ pages }));
+    const { source } = load({}, url => url.pathname.endsWith('/metadata') ? archive() : { pages });
     await rejectsCode(() => source.getChapter({ comicId: ID, chapterId: 'main' }), 'invalidData');
   }
   const { source } = load({}, () => archive(ID2));
@@ -379,7 +380,7 @@ test('remote favorites expose real categories, counts and readonly dynamic membe
   ]);
   assert.deepEqual(json(source.favorites), { folders: true, create: true });
   const folders = await source.getFavoriteFolders();
-  assert.equal(folders[0].count, 2);
+  assert.equal(folders[0].count, 3);
   assert.deepEqual(json(folders[0].capabilities), ['rename', 'delete', 'add', 'remove']);
   assert.deepEqual(json(folders[1].capabilities), ['rename', 'delete']);
   assert.equal(Object.hasOwn(folders[1], 'count'), false);
@@ -428,4 +429,149 @@ test('dynamic favorites reject member writes and remote errors are not hidden', 
   assert.equal(dynamic.requests.length, 1);
   const failed = load({}, () => ({ status: 423, body: { error: 'locked' } }));
   await rejectsCode(() => failed.source.deleteFavoriteFolder({ folderId: 'locked' }), 'requestFailed');
+});
+
+const TANK = 'TANK_1234567890';
+const filePages = (id, count) => Array.from({ length: count }, (_, i) => `/api/archives/${id}/page?path=${i + 1}.jpg`);
+
+// Download safety: page cuts must neither omit pages nor include adjacent chapters.
+test('archive TOC sorts starts, fills the leading gap and slices exact file-local pages', async () => {
+  const meta = { ...archive(), pagecount: 8, toc: [{ name: '第二话', page: 6 }, { name: '第一话', page: 3 }] };
+  const handler = url => url.pathname.endsWith('/metadata') ? meta : { pages: filePages(ID, 8) };
+  const { source } = load({}, handler);
+  const directory = await source.getChapters({ comicId: ID });
+  assert.deepEqual(json(directory.items), [
+    { id: 'p1', title: '未命名章节', order: 1 },
+    { id: 'p3', title: '第一话', order: 2 },
+    { id: 'p6', title: '第二话', order: 3 },
+  ]);
+  const all = [];
+  for (const [chapterId, expected] of [['p1', [1, 2]], ['p3', [3, 4, 5]], ['p6', [6, 7, 8]]]) {
+    const fresh = load({}, handler);
+    const chapter = await fresh.source.getChapter({ comicId: ID, chapterId });
+    assert.deepEqual(json(chapter.pages.map(page => page.id)), expected.map(i => 'page-' + i));
+    all.push(...chapter.pages.map(page => page.id));
+    for (const page of chapter.pages) {
+      const image = await load({ apiKey: 'new-key' }).source.resolveImage({ comicId: ID, chapterId, page });
+      assert.ok(image.url.includes('/archives/' + ID + '/page?'));
+      assert.equal(image.headers.Authorization, 'Bearer ' + Buffer.from('new-key').toString('base64'));
+    }
+  }
+  assert.deepEqual(all, Array.from({ length: 8 }, (_, i) => 'page-' + (i + 1)));
+  await rejectsCode(() => source.getChapter({ comicId: ID, chapterId: 'p4' }), 'notFound');
+});
+
+test('Tankoubon search, detail, unified tags and cover use Tankoubon identity', async () => {
+  const { source, requests } = load({}, url => {
+    if (url.pathname.endsWith('/search')) return { data: [{ ...archive(), arcid: TANK, title: '合集' }], recordsFiltered: 1 };
+    if (url.pathname.endsWith('/full')) return { result: { id: TANK, name: '合集', summary: '合集简介', archives: [ID, ID2], full_data: [archive(), archive(ID2)] } };
+    if (url.pathname.endsWith('/tags')) return { tags: 'artist:Jane Doe, language:汉语' };
+    assert.fail('unexpected request: ' + url.pathname);
+  });
+  const listed = (await source.search({ query: '', page: 1 })).items[0];
+  assert.equal(listed.id, TANK);
+  assert.equal(listed.coverUrl, `https://lrr.example/library/api/tankoubons/${TANK}/thumbnail`);
+  const detail = await source.getComic({ comicId: TANK });
+  assert.equal(detail.title, '合集');
+  assert.equal(detail.description, '合集简介');
+  assert.equal(detail.tags.find(t => t.kind === 'pages').name, '6');
+  assert.equal(detail.tags.find(t => t.kind === 'author').name, 'Jane Doe');
+  assert.equal((await source.resolveCover({ url: detail.coverUrl })).url, listed.coverUrl);
+  assert.equal(new URL(requests.find(r => r.url.includes('/full')).url).searchParams.get('page'), '-1');
+});
+
+test('mixed Tankoubon uses archive groups, preserves member order and only extracts the selected file', async () => {
+  let members = [ID2, ID];
+  const metas = [
+    { ...archive(), title: '同名卷', pagecount: 5, toc: [{ name: '第一话', page: 2 }, { name: '第二话', page: 4 }] },
+    { ...archive(ID2), title: '同名卷' },
+  ];
+  const handler = url => {
+    if (url.pathname.endsWith('/full')) return { result: { id: TANK, archives: members, full_data: metas } };
+    if (url.pathname.endsWith('/' + TANK)) return { id: TANK, archives: members };
+    const id = url.pathname.split('/archives/')[1]?.split('/')[0];
+    if (url.pathname.endsWith('/metadata')) return metas.find(meta => meta.arcid === id);
+    if (url.pathname.endsWith('/files')) return { pages: filePages(id, id === ID ? 5 : 3) };
+    assert.fail('unexpected request: ' + url.pathname);
+  };
+  const { source } = load({}, handler);
+  const directory = await source.getChapters({ comicId: TANK });
+  assert.deepEqual(json(directory.items.map(c => [c.id, c.order, c.group])), [
+    [ID2 + ':main', 1, { id: ID2, title: '同名卷' }],
+    [ID + ':p1', 2, { id: ID, title: '同名卷' }],
+    [ID + ':p2', 3, { id: ID, title: '同名卷' }],
+    [ID + ':p4', 4, { id: ID, title: '同名卷' }],
+  ]);
+  const fresh = load({}, handler);
+  const chapter = await fresh.source.getChapter({ comicId: TANK, chapterId: ID + ':p4' });
+  assert.deepEqual(json(chapter.pages.map(p => p.id)), ['page-4', 'page-5']);
+  assert.deepEqual(fresh.requests.filter(r => r.url.includes('/files')).map(r => new URL(r.url).pathname), ['/library/api/archives/' + ID + '/files']);
+  const wholeFile = await load({}, handler).source.getChapter({ comicId: TANK, chapterId: ID2 + ':main' });
+  assert.equal(wholeFile.pages.length, 3);
+  members = [ID, ID2];
+  const reordered = await load({}, handler).source.getChapters({ comicId: TANK });
+  assert.deepEqual(json(reordered.items.map(c => c.id)), [ID + ':p1', ID + ':p2', ID + ':p4', ID2 + ':main']);
+  members = [ID2];
+  await rejectsCode(() => load({}, handler).source.getChapter({ comicId: TANK, chapterId: ID + ':p4' }), 'notFound');
+});
+
+test('chapters in different member files cannot collide or cross a file boundary', async () => {
+  const metas = [ID, ID2].map(id => ({ ...archive(id), toc: [{ page: 1, name: '第一话' }, { page: 3, name: '第二话' }] }));
+  const { source } = load({}, url => {
+    if (url.pathname.endsWith('/full')) return { result: { id: TANK, archives: [ID, ID2], full_data: metas } };
+    if (url.pathname.endsWith('/' + TANK)) return { id: TANK, archives: [ID, ID2] };
+    const id = url.pathname.split('/archives/')[1]?.split('/')[0];
+    return url.pathname.endsWith('/metadata') ? metas.find(meta => meta.arcid === id) : { pages: filePages(id, 3) };
+  });
+  const directory = await source.getChapters({ comicId: TANK });
+  assert.equal(new Set(directory.items.map(c => c.id)).size, 4);
+  for (const id of [ID, ID2]) {
+    const chapter = await source.getChapter({ comicId: TANK, chapterId: id + ':p3' });
+    assert.equal(chapter.pages.length, 1);
+    assert.ok(chapter.pages[0].path.includes('/archives/' + id + '/'));
+  }
+});
+
+test('malformed or stale TOC fails rather than downloading another range', async () => {
+  for (const toc of [{}, [{ page: 0, name: 'bad' }], [{ page: 4, name: 'bad' }], [{ page: 1, name: ' ' }], [{ page: 1, name: 'A' }, { page: 1, name: 'B' }]]) {
+    const { source } = load({}, () => ({ ...archive(), toc }));
+    await rejectsCode(() => source.getChapters({ comicId: ID }), 'invalidData');
+  }
+  const { source } = load({}, url => url.pathname.endsWith('/metadata')
+    ? { ...archive(), pagecount: 10, toc: [{ page: 6, name: 'stale' }] }
+    : { pages: filePages(ID, 3) });
+  await rejectsCode(() => source.getChapter({ comicId: ID, chapterId: 'p6' }), 'invalidData');
+  for (const chapterId of ['p0', 'p01', 'p9007199254740992', ID + ':p1', null]) {
+    await rejectsCode(() => source.getChapter({ comicId: ID, chapterId }), 'notFound');
+  }
+  for (const [comicId, chapterId] of [[ID, 'main'], [TANK, ID + ':main']]) {
+    const stale = load({}, url => url.pathname.endsWith('/' + TANK)
+      ? { id: TANK, archives: [ID] }
+      : { ...archive(), toc: [{ page: 1, name: '新划分章节' }] });
+    await rejectsCode(() => stale.source.getChapter({ comicId, chapterId }), 'notFound');
+    assert.equal(stale.requests.some(r => r.url.includes('/files')), false, 'stale main must not download the whole file');
+  }
+});
+
+test('empty Tanks have an empty directory; missing or mismatched members fail explicitly', async () => {
+  const empty = load({}, () => ({ result: { id: TANK, archives: [], full_data: [] } }));
+  assert.deepEqual(json((await empty.source.getChapters({ comicId: TANK })).items), []);
+  for (const [tank, error] of [
+    [{ id: TANK, archives: [ID], full_data: [null] }, 'notFound'],
+    [{ id: TANK, archives: [ID], full_data: [archive(ID2)] }, 'invalidData'],
+    [{ id: TANK, archives: [ID, ID], full_data: [archive()] }, 'invalidData'],
+    [{ id: 'TANK_0000000000', archives: [], full_data: [] }, 'invalidData'],
+  ]) {
+    await rejectsCode(() => load({}, () => ({ result: tank })).source.getChapters({ comicId: TANK }), error);
+  }
+});
+
+test('Tankoubon favorites accept real Tank IDs in category membership writes', async () => {
+  const { source, requests } = load({}, (_, request) => request.method === 'GET' ? { search: '' } : { success: 1 });
+  await source.addFavorite({ folderId: 'folder', comicIds: [TANK] });
+  await source.removeFavorite({ folderId: 'folder', comicIds: [TANK] });
+  assert.deepEqual(requests.filter(r => r.method !== 'GET').map(r => [r.method, new URL(r.url).pathname]), [
+    ['PUT', '/library/api/categories/folder/' + TANK],
+    ['DELETE', '/library/api/categories/folder/' + TANK],
+  ]);
 });

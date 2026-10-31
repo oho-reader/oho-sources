@@ -4,7 +4,7 @@
   "name": "LANraragi",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "连接自建 LANraragi。每个压缩包作为一本漫画；分类页展示服务端分类。"
+  "description": "连接自建 LANraragi，支持 Tankoubon、文件内 TOC 章节及按文件分组阅读和下载。"
 }
 */
 
@@ -107,8 +107,20 @@ async function request(config, path, params = {}, method = "GET") {
   return body;
 }
 
+function isTank(id) {
+  return typeof id === "string" && /^TANK_[0-9]{10}$/.test(id);
+}
+
+function isComic(id) {
+  return typeof id === "string" && (/^[0-9a-f]{40}$/.test(id) || isTank(id));
+}
+
+function requireComic(id) {
+  if (!isComic(id)) fail("notFound", "无效的漫画 ID。");
+}
+
 function requireArchive(id) {
-  if (typeof id !== "string" || !/^[0-9a-f]{40}$/.test(id)) fail("notFound", "无效的漫画 ID；本源仅支持独立压缩包。");
+  if (typeof id !== "string" || !/^[0-9a-f]{40}$/.test(id)) fail("notFound", "无效的文件 ID。");
 }
 
 function archivePath(id, suffix) {
@@ -118,7 +130,7 @@ function archivePath(id, suffix) {
 
 function toComic(item, config) {
   if (!item || typeof item !== "object") fail("invalidData", "漫画元数据格式错误。");
-  requireArchive(item.arcid);
+  requireComic(item.arcid);
   const tags = [];
   const rawTags = typeof item.tags === "string" ? item.tags.split(",") : [];
   for (const value of rawTags) {
@@ -145,7 +157,7 @@ function toComic(item, config) {
     id: item.arcid,
     title: (typeof item.title === "string" && item.title.trim())
       || (typeof item.filename === "string" && item.filename.trim()) || item.arcid,
-    coverUrl: config.base + "/api/archives/" + item.arcid + "/thumbnail",
+    coverUrl: config.base + "/api/" + (isTank(item.arcid) ? "tankoubons/" : "archives/") + item.arcid + "/thumbnail",
     tags, description: description || null,
     ...(added && Number.isFinite(added.getTime()) ? { addedAt: added.toISOString() } : {}),
   };
@@ -177,7 +189,7 @@ async function list(query, page, filters, categoryOverride, websiteDefault = fal
   if (!sorts.some(option => option.value === sort)) fail("invalidData", "无效的排序选项。");
   const [sortby, order] = sort.split(":");
   const params = {
-    filter: query, ...(websiteDefault ? {} : { sortby, order }), groupby_tanks: false,
+    filter: query, ...(websiteDefault ? {} : { sortby, order }), groupby_tanks: true,
     newonly: filters.newOnly === "true", untaggedonly: filters.untaggedOnly === "true",
   };
   const category = categoryOverride;
@@ -228,14 +240,91 @@ function imageUrl(config, value) {
   return parsed.origin + parsed.path;
 }
 
-async function metadata(config, comicId) {
-  const body = await request(config, archivePath(comicId, "metadata"));
-  if (body.arcid !== comicId) fail("invalidData", "漫画元数据 ID 不匹配。");
-  return toComic(body, config);
+async function archiveMetadata(config, id) {
+  const body = await request(config, archivePath(id, "metadata"));
+  if (body.arcid !== id) fail("invalidData", "漫画元数据 ID 不匹配。");
+  return body;
 }
 
-function requireChapter(chapterId) {
-  if (chapterId !== "main") fail("notFound", "章节不存在。");
+async function tankMetadata(config, id, full = false) {
+  const body = await request(config, "tankoubons/" + id + (full ? "/full" : ""), full ? { page: -1 } : {});
+  const tank = full ? body.result : body;
+  if (!tank || tank.id !== id || !Array.isArray(tank.archives)
+    || new Set(tank.archives).size !== tank.archives.length) {
+    fail("invalidData", "Tankoubon 元数据格式错误。");
+  }
+  for (const archiveId of tank.archives) requireArchive(archiveId);
+  return tank;
+}
+
+function tankArchives(tank) {
+  if (!Array.isArray(tank.full_data)) fail("invalidData", "Tankoubon 未返回文件详情。");
+  const byId = new Map();
+  for (const meta of tank.full_data) {
+    if (!meta) continue;
+    requireArchive(meta.arcid);
+    if (byId.has(meta.arcid) || !tank.archives.includes(meta.arcid)) {
+      fail("invalidData", "Tankoubon 文件详情不匹配。");
+    }
+    byId.set(meta.arcid, meta);
+  }
+  return tank.archives.map(id => {
+    if (!byId.has(id)) fail("notFound", "Tankoubon 包含不可用的文件，请检查服务端。");
+    return byId.get(id);
+  });
+}
+
+async function metadata(config, comicId) {
+  requireComic(comicId);
+  if (!isTank(comicId)) return toComic(await archiveMetadata(config, comicId), config);
+  const tank = await tankMetadata(config, comicId, true);
+  const archives = tankArchives(tank);
+  const tags = await request(config, "tankoubons/" + comicId + "/tags");
+  if (typeof tags.tags !== "string") fail("invalidData", "Tankoubon 标签格式错误。");
+  return toComic({
+    arcid: tank.id, title: tank.name, summary: tank.summary, tags: tags.tags,
+    pagecount: archives.reduce((total, meta) => total + (Number.isSafeInteger(meta.pagecount) && meta.pagecount > 0 ? meta.pagecount : 0), 0),
+  }, config);
+}
+
+// ToC entries identify starts, never arbitrary ranges. File boundaries remain
+// boundaries even when multiple archives are read as one Tankoubon.
+function archiveSections(meta) {
+  if (meta.toc == null || (Array.isArray(meta.toc) && meta.toc.length === 0)) {
+    return [{ id: "main", title: typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : meta.arcid, start: 1 }];
+  }
+  if (!Array.isArray(meta.toc)) fail("invalidData", "文件章节目录格式错误。");
+  const seen = new Set();
+  const sections = meta.toc.map(entry => {
+    if (!entry || !Number.isSafeInteger(entry.page) || entry.page < 1
+      || (Number.isSafeInteger(meta.pagecount) && meta.pagecount > 0 && entry.page > meta.pagecount)
+      || typeof entry.name !== "string" || !entry.name.trim() || seen.has(entry.page)) {
+      fail("invalidData", "文件章节起点或名称无效。");
+    }
+    seen.add(entry.page);
+    return { id: "p" + entry.page, title: entry.name.trim(), start: entry.page };
+  }).sort((a, b) => a.start - b.start);
+  if (sections[0].start > 1) sections.unshift({ id: "p1", title: "未命名章节", start: 1 });
+  return sections;
+}
+
+// Include archive identity, not its position in a Tankoubon, in chapter IDs.
+function chapterLocation(comicId, chapterId) {
+  requireComic(comicId);
+  let archiveId = comicId;
+  let sectionId = chapterId;
+  if (isTank(comicId)) {
+    if (typeof chapterId !== "string") fail("notFound", "章节不存在。");
+    const parts = chapterId.split(":");
+    if (parts.length !== 2) fail("notFound", "章节不存在。");
+    [archiveId, sectionId] = parts;
+    requireArchive(archiveId);
+  }
+  if (sectionId !== "main" && (typeof sectionId !== "string" || !/^p[1-9][0-9]*$/.test(sectionId)
+    || !Number.isSafeInteger(Number(sectionId.slice(1))))) {
+    fail("notFound", "章节不存在。");
+  }
+  return { archiveId, sectionId };
 }
 
 async function changeMembers(folderId, comicIds, method) {
@@ -245,7 +334,7 @@ async function changeMembers(folderId, comicIds, method) {
   if (category.search) fail("unsupported", "动态分类由网站筛选规则决定，不能手动修改成员。");
   if (!Array.isArray(comicIds)) fail("invalidData", "无效的漫画列表。");
   for (const id of comicIds) {
-    requireArchive(id);
+    requireComic(id);
     await request(config, path + "/" + id, {}, method);
   }
 }
@@ -263,7 +352,7 @@ defineSource({
     const config = await connection();
     // Test authentication and the actual browse endpoint, including No-Fun Mode.
     // Do not fetch categories or mutate settings/storage here.
-    const result = await request(config, "search", { start: 0, groupby_tanks: false });
+    const result = await request(config, "search", { start: 0, groupby_tanks: true });
     if (!Array.isArray(result.data)) fail("invalidData", "LANraragi 搜索结果格式错误。");
     return { message: "连接成功" };
   },
@@ -299,7 +388,7 @@ defineSource({
     return categories.map(category => ({
       id: category.id,
       name: category.name || category.id,
-      ...(!category.search && Array.isArray(category.archives) ? { count: category.archives.filter(id => /^[0-9a-f]{40}$/.test(id)).length } : {}),
+      ...(!category.search && Array.isArray(category.archives) ? { count: category.archives.filter(isComic).length } : {}),
       capabilities: ["rename", "delete", ...(!category.search ? ["add", "remove"] : [])],
     }));
   },
@@ -339,28 +428,51 @@ defineSource({
     return metadata(await connection(), comicId);
   },
 
-  // A single archive is a complete ascending directory with one stable chapter.
   async getChapters({ comicId, cursor = null }) {
-    requireArchive(comicId);
+    requireComic(comicId);
     if (cursor !== null) fail("invalidData", "本漫画只有一页章节目录，请刷新目录。");
-    const comic = await metadata(await connection(), comicId);
-    return { items: [{ id: "main", title: comic.title, order: 1 }], nextCursor: null, totalPages: 1 };
+    const config = await connection();
+    const tank = isTank(comicId);
+    const archives = tank
+      ? tankArchives(await tankMetadata(config, comicId, true))
+      : [await archiveMetadata(config, comicId)];
+    const items = [];
+    for (const meta of archives) {
+      for (const section of archiveSections(meta)) {
+        items.push({
+          id: tank ? meta.arcid + ":" + section.id : section.id,
+          title: section.title, order: items.length + 1,
+          ...(tank ? { group: { id: meta.arcid, title: typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : meta.arcid } } : {}),
+        });
+      }
+    }
+    return { items, nextCursor: null, totalPages: 1 };
   },
 
   async getChapter({ comicId, chapterId }) {
-    requireChapter(chapterId);
+    const { archiveId, sectionId } = chapterLocation(comicId, chapterId);
     const config = await connection();
-    const body = await request(config, archivePath(comicId, "files"), { force: false });
+    if (isTank(comicId)) {
+      const tank = await tankMetadata(config, comicId);
+      if (!tank.archives.includes(archiveId)) fail("notFound", "该文件已不属于此 Tankoubon，请刷新目录。");
+    }
+    const sections = archiveSections(await archiveMetadata(config, archiveId));
+    const index = sections.findIndex(section => section.id === sectionId);
+    if (index < 0) fail("notFound", "章节划分已变化，请刷新目录。");
+    const start = sections[index].start;
+    const end = index + 1 < sections.length ? sections[index + 1].start - 1 : null;
+    const title = sections[index].title;
+    const body = await request(config, archivePath(archiveId, "files"), { force: false });
     if (!Array.isArray(body.pages) || body.pages.length === 0) fail("invalidData", "漫画没有可阅读的页面，请检查服务端解压状态后重试。");
-    return {
-      title: "正文",
-      pages: body.pages.map((path, index) => ({ id: "page-" + (index + 1), path: imageUrl(config, path) })),
-    };
+    if (start > body.pages.length || (end !== null && end > body.pages.length)) {
+      fail("invalidData", "章节范围超出文件实际页数，请检查服务端目录。");
+    }
+    const pages = body.pages.map((path, index) => ({ id: "page-" + (index + 1), path: imageUrl(config, path) }));
+    return { title, pages: pages.slice(start - 1, end === null ? pages.length : end) };
   },
 
   async resolveImage({ comicId, chapterId, page }) {
-    requireArchive(comicId);
-    requireChapter(chapterId);
+    chapterLocation(comicId, chapterId);
     const config = await connection();
     return { url: imageUrl(config, page && page.path), headers: config.headers };
   },
