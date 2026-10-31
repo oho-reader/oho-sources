@@ -364,30 +364,33 @@ test('malformed data is rejected rather than silently dropping pages', async () 
   await rejectsCode(() => source.getComic({ comicId: ID }), 'invalidData');
 });
 
-test('remote favorites expose real categories, server sorts, counts and readonly dynamic membership', async () => {
+test('remote favorites expose real categories, counts and readonly dynamic membership', async () => {
   const { source } = load({}, () => [
     { id: 'static', name: 'My books', archives: [ID, ID2, 'TANK_1234567890'], search: '' },
     { id: 'dynamic', name: 'Rule', archives: [], search: 'artist:test' },
   ]);
-  assert.deepEqual(json(source.favorites), { create: true });
+  assert.deepEqual(json(source.favorites), { folders: true, create: true });
   const folders = await source.getFavoriteFolders();
   assert.equal(folders[0].count, 2);
   assert.deepEqual(json(folders[0].capabilities), ['rename', 'delete', 'add', 'remove']);
   assert.deepEqual(json(folders[1].capabilities), ['rename', 'delete']);
   assert.equal(Object.hasOwn(folders[1], 'count'), false);
-  assert.ok(folders[0].sorts.some(sort => sort.value === 'title:asc'));
+  assert.equal(Object.hasOwn(folders[0], 'sorts'), false);
 });
 
-test('favorite reads paginate directly and forward only server supported ordering', async () => {
+test('favorite reads address one page in website default order without filters', async () => {
   const { source, requests } = load({}, () => ({ data: [archive()], recordsFiltered: 5 }));
-  const page = await source.getFavoriteComics({ folderId: 'folder /?', page: 3, sort: 'title:desc' });
+  const page = await source.getFavoriteComics({ folderId: 'folder /?', page: 3 });
   assert.equal(page.totalPages, 3);
   const params = new URL(requests[0].url).searchParams;
   assert.equal(params.get('category'), 'folder /?');
   assert.equal(params.get('start'), '4');
-  assert.equal(params.get('sortby'), 'title');
-  assert.equal(params.get('order'), 'desc');
-  await rejectsCode(() => source.getFavoriteComics({ folderId: 'x', page: 1, sort: 'custom' }), 'invalidData');
+  assert.equal(params.has('sortby'), false);
+  assert.equal(params.has('order'), false);
+  assert.equal(params.get('filter'), '');
+  assert.equal(params.get('newonly'), 'false');
+  assert.equal(params.get('untaggedonly'), 'false');
+  assert.equal(requests.filter(r => new URL(r.url).pathname.endsWith('/search')).length, 1);
 });
 
 test('favorite mutations use authenticated form requests and preserve pinned category on rename', async () => {

@@ -164,7 +164,7 @@ async function loadCategories(config) {
   return items;
 }
 
-async function list(query, page, filters, categoryOverride) {
+async function list(query, page, filters, categoryOverride, websiteDefault = false) {
   if (!Number.isSafeInteger(page) || page < 1) fail("invalidData", "页码必须为正整数。");
   const config = await connection();
   const sort = filters.sort || "date_added:desc";
@@ -176,7 +176,7 @@ async function list(query, page, filters, categoryOverride) {
   if (!sorts.some(option => option.value === sort)) fail("invalidData", "无效的排序选项。");
   const [sortby, order] = sort.split(":");
   const params = {
-    filter: query, sortby, order, groupby_tanks: false,
+    filter: query, ...(websiteDefault ? {} : { sortby, order }), groupby_tanks: false,
     newonly: filters.newOnly === "true", untaggedonly: filters.untaggedOnly === "true",
   };
   const category = categoryOverride;
@@ -252,7 +252,7 @@ async function changeMembers(folderId, comicIds, method) {
 // Top level contains declarations only; host operations happen inside hooks.
 defineSource({
   settings,
-  favorites: { create: true },
+  favorites: { folders: true, create: true },
   searchFilters: filters,
   listFilters: filters,
   explore: [{ id: "library", title: "书库", target: { kind: "library" } }],
@@ -301,13 +301,12 @@ defineSource({
       name: category.name || category.id,
       ...(!category.search && Array.isArray(category.archives) ? { count: category.archives.filter(id => /^[0-9a-f]{40}$/.test(id)).length } : {}),
       capabilities: ["rename", "delete", ...(!category.search ? ["add", "remove"] : [])],
-      sorts,
     }));
   },
 
-  async getFavoriteComics({ folderId, page, sort }) {
+  async getFavoriteComics({ folderId, page }) {
     if (typeof folderId !== "string" || !folderId.trim()) fail("invalidData", "无效的收藏文件夹 ID。");
-    return list("", page, { sort: sort || "title:asc" }, folderId);
+    return list("", page, {}, folderId, true);
   },
 
   async createFavoriteFolder({ name }) {

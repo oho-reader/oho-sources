@@ -44,20 +44,23 @@ function requireComic(id) {
 defineSource({
   settings,
   // Optional network favorites. Omit favorites and both read hooks if unsupported.
-  // Never declare write/order capabilities the website cannot persist.
-  favorites: {},
+  // Read one requested page in website default order. No sorting/filtering/search.
+  // Never declare write capabilities the website cannot persist.
+  // folders is required. false opens comics directly; return exactly one stable
+  // container below, even when empty. It cannot declare rename/delete.
+  // Use true for websites with folders, even if they currently have only one.
+  favorites: { folders: false },
   async getFavoriteFolders() {
     return [{ id: "demo", name: "Demo favorites", count: 1, capabilities: [] }];
   },
-  async getFavoriteComics({ folderId, page, sort }) {
+  async getFavoriteComics({ folderId, page }) {
     if (folderId !== "demo") throw new oho.Error("notFound", "Folder not found");
     // totalPages is REQUIRED for favorites; addedAt is an optional real server date.
     return { items: page === 1 ? [comic] : [], totalPages: 1 };
   },
   // Optional writes: createFavoriteFolder({name}) => {id};
   // renameFavoriteFolder({folderId,name}), deleteFavoriteFolder({folderId}),
-  // addFavorite/removeFavorite({folderId,comicIds}) => null;
-  // reorderFavoriteFolders({folderIds}), reorderFavoriteComics({folderId,comicIds}) => null.
+  // addFavorite/removeFavorite({folderId,comicIds}) => null.
   // Optional single-choice groups shown on the search entry page.
   // Values are remembered per source and passed to search({filters}).
   searchFilters: [
