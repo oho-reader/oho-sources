@@ -261,7 +261,8 @@ const response = await oho.http.request({
 // body：string / JSON / Uint8Array。4xx/5xx 不自动抛错，由 source 判断。
 // 仅 HTTP(S)，禁止 URL 内嵌账号密码；Cookie 自动管理。
 // 最多 5 次重定向；跨 origin 移除 Authorization/Cookie 等敏感头。
-// 单次收/发最多 8 MiB，并发最多 8；总请求时限 25 秒。
+// 单次请求体及 text/json 响应最多 8 MiB；bytes 响应最多 64 MiB。
+// 并发最多 8；总请求时限 25 秒。
 
 const nodes = await oho.html.select("<a href='/42'>Title</a>", "a");
 // => [{text:"Title", html:"Title", attributes:{href:"/42"}}]
