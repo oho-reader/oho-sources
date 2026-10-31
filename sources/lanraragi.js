@@ -132,7 +132,8 @@ function toComic(item, config) {
       kind: namespace === "artist" ? "author" : namespace,
       ...(colon > 0 ? { group: namespace } : {}),
       name,
-      target: { kind: "tag", query: '"' + raw.replace(/"/g, "") + '$"' },
+      // Quotes enable exact matching; a $ inside them would become literal.
+      searchQuery: '"' + raw + '"',
     });
   }
   if (Number.isInteger(item.pagecount) && item.pagecount > 0) tags.push({ kind: "pages", group: "页数", name: String(item.pagecount) });
@@ -288,7 +289,6 @@ defineSource({
       return list("", page, filters, target.id);
     }
     if (target && target.kind === "library") return list("", page, filters);
-    if (target && target.kind === "tag" && typeof target.query === "string") return list(target.query, page, filters);
     fail("unsupported", "不支持的书库栏目。");
   },
 

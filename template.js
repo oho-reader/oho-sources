@@ -32,8 +32,11 @@ const comic = {
   tags: [
     // group is a source-defined display label, independent of semantic kind.
     // Omit group for ungrouped tags. Group/tag order is preserved by the host.
-    { kind: "author", group: "作者", name: "Example author" },
-    { kind: "genre", group: "题材", name: "Adventure", target: { kind: "tag", id: "adventure" } },
+    // Only tags with an explicit searchQuery are clickable; requires search().
+    // The host opens search results with this query visible and editable.
+    { kind: "author", group: "作者", name: "Example author", searchQuery: "Example author" },
+    { kind: "genre", group: "题材", name: "Adventure", searchQuery: "Adventure" },
+    { kind: "format", group: "文件类型", name: "zip" }, // Display-only metadata.
   ],
 };
 
@@ -127,7 +130,8 @@ defineSource({
   // Optional. Omit search/getList/explore when the website has no such capability.
   // `page` is a positive one-based integer; requests may arrive in any order.
   async search({ query, page, filters = {} }) {
-    const text = filters.field === "title" ? comic.title : `${comic.title} ${comic.id}`;
+    const text = filters.field === "title" ? comic.title
+      : `${comic.title} ${comic.id} ${comic.tags.map(tag => tag.name).join(" ")}`;
     return { items: page === 1 && text.toLowerCase().includes(query.toLowerCase()) ? [comic] : [], totalPages: 1 };
   },
 

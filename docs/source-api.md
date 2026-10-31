@@ -53,8 +53,9 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
   id: "42", title: "Title", // 必需；漫画身份为 (sourceId, id)
   coverUrl: "https://example.org/cover.jpg", // 可选；只存 URL，失败用默认封面
   tags: [ // 可选；作者也是 tag；不同 source 不合并
-    {kind: "author", group: "作者", name: "Author"},
-    {kind: "genre", group: "题材", name: "Adventure", target: {kind: "tag", id: "12"}},
+    {kind: "author", group: "作者", name: "Author", searchQuery: "artist:Author"},
+    {kind: "genre", group: "题材", name: "Adventure", searchQuery: "genre:Adventure"},
+    {kind: "format", group: "文件类型", name: "zip"}, // 仅展示
   ],
   description: "...", status: "ongoing", // 可选；status 为站点状态文本
 }
@@ -63,8 +64,12 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 // group：可选非空字符串，由 source 自行定义显示名称，例如作者、题材、artist、parody。
 // 详情页按 group 首次出现顺序分组，组内保持返回顺序；省略 group 的项目归入「标签」。
 // 不同 source 的 group 不合并；宿主按组顺序分配适配主题的颜色，source 不指定颜色。
-// target：自定义 JSON 对象，原样交给 getList({target,...})。
-// 无 target：填入当前源搜索框；无搜索能力：只显示文字。
+// searchQuery：可选非空字符串，由 source 提供符合站点语法的完整搜索关键词。
+// 提供 searchQuery 且源支持 search 时，点击标签选择该源并立即搜索；
+// 结果页搜索框显示此关键词，允许修改，并记录搜索历史。
+// 宿主不从 group/name 拼接查询。不提供 searchQuery（或为 null）的标签仅展示，
+// 不自动按 name 搜索。页数、文件类型等展示信息不应提供 searchQuery。
+// 标签不使用 target；target 仅用于分类目录和探索栏目，交给 getList。
 ```
 
 ```js

@@ -10,7 +10,7 @@ const ID2 = 'b'.repeat(40);
 const ID3 = 'c'.repeat(40);
 const archive = (id = ID) => ({
   arcid: id, title: '测试漫画', filename: 'test.cbz', extension: 'cbz',
-  tags: 'artist:Jane Doe, language:chinese, comedy, date_added:123, source:https://example.org',
+  tags: 'artist:Jane Doe, language:汉语, comedy, date_added:123, source:https://example.org',
   pagecount: 3, summary: '简介',
 });
 const json = value => JSON.parse(JSON.stringify(value));
@@ -67,7 +67,7 @@ const library = { kind: 'library' };
 test('valid manifest, one registration, no top-level I/O, required hooks', () => {
   const manifest = JSON.parse(code.match(/\/\* @oho-source\s*([\s\S]*?)\*\//)[1]);
   assert.equal(manifest.id, 'lanraragi');
-  assert.equal(manifest.version, '0.1.0');
+  assert.equal(manifest.version, '0.1.1');
   assert.equal(manifest.apiVersion, 1);
   const { source } = load();
   for (const name of ['getComic', 'getChapters', 'getChapter', 'resolveImage']) assert.equal(typeof source[name], 'function');
@@ -170,8 +170,12 @@ test('category, filters and query are correctly encoded and shared by browse/sea
   await rejectsCode(() => source.getList({ target: { kind: 'unknown' }, page: 1 }), 'unsupported');
 });
 
-test('metadata, namespaced tags, exact tag search, cover authentication and unchanged chapter cursor', async () => {
-  const { source } = load({}, url => url.pathname.endsWith('/metadata') ? archive() : { data: [], recordsFiltered: 0 });
+test('metadata, quoted exact tag searches, cover authentication and unchanged chapter cursor', async () => {
+  const { source, requests } = load({}, url => {
+    if (url.pathname.endsWith('/metadata')) return archive();
+    const matches = archive().tags.split(',').map(tag => '"' + tag.trim() + '"').includes(url.searchParams.get('filter'));
+    return { data: matches ? [archive()] : [], recordsFiltered: matches ? 1 : 0 };
+  });
   const comic = await source.getComic({ comicId: ID });
   assert.equal(comic.title, '测试漫画');
   assert.equal(comic.description, '简介');
@@ -181,9 +185,13 @@ test('metadata, namespaced tags, exact tag search, cover authentication and unch
   assert.equal(comic.tags[0].kind, 'author');
   assert.deepEqual(json(comic.tags.map(tag => tag.group ?? null)), ['artist', 'language', null, '页数', '文件类型']);
   assert.equal(comic.tags[0].name, 'Jane Doe');
-  assert.equal(comic.tags[0].target.query, '"artist:Jane Doe$"');
-  const result = await source.getList({ target: comic.tags[0].target, page: 1 });
-  assert.deepEqual(json(result.items), []);
+  assert.deepEqual(json(comic.tags.slice(0, 3).map(tag => tag.searchQuery)), ['"artist:Jane Doe"', '"language:汉语"', '"comedy"']);
+  assert.ok(comic.tags.every(tag => !Object.hasOwn(tag, 'target')));
+  for (const tag of comic.tags.slice(0, 3)) {
+    const result = await source.search({ query: tag.searchQuery, page: 1 });
+    assert.deepEqual(json(result.items.map(item => item.id)), [ID]);
+    assert.equal(new URL(requests.at(-1).url).searchParams.get('filter'), tag.searchQuery);
+  }
   const cover = await source.resolveCover({ url: comic.coverUrl });
   assert.equal(cover.url, 'https://lrr.example/library/api/archives/' + ID + '/thumbnail');
   assert.ok(cover.headers.Authorization);
