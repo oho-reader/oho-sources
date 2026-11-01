@@ -317,10 +317,9 @@ defineSource({
     const uid = await oho.storage.get("uid");
     return JM_SETTINGS.map(item => item.role === "login" ? { ...item, loggedIn: !!uid } : item);
   },
-  async onAction({ key }) {
+  async onAction({ key, values = {} }) {
     if (key === "login") {
-      const username = await oho.settings.get("username");
-      const password = await oho.settings.get("password");
+      const { username, password } = values;
       if (!username || !password) throw jmError("loginRequired", "请先填写用户名和密码");
       await oho.cookies.clear();
       await oho.storage.remove("uid");

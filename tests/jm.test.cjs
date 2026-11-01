@@ -278,8 +278,8 @@ test('daily failures do not claim success or fail an otherwise successful read',
 });
 
 test('login validates uid; expired login is not automatically replayed', async () => {
-  const { source, requests } = load(url => url.pathname === '/login' ? { uid: 100 } : { statusCode: 401 }, { values: { username: 'A&B', password: 'secret' } });
-  assert.equal((await source.onAction({ key: 'login' })).message, '登录成功');
+  const { source, requests } = load(url => url.pathname === '/login' ? { uid: 100 } : { statusCode: 401 });
+  assert.equal((await source.onAction({ key: 'login', values: { username: 'A&B', password: 'secret' } })).message, '登录成功');
   assert.ok(requests[0].body.includes('username=A%26B'));
   await rejectsCode(() => source.getFavoriteStates({ comicIds: ['42'] }), 'loginRequired');
   assert.equal(requests.length, 2);
@@ -416,8 +416,10 @@ test('daily attempts and messages stay account-scoped across credential edits an
   await source.onSettingChanged({ key: 'password' });
   assert.equal(storage.has('uid'), false);
   storage.set('uid', '999');
-  let settings = await source.getSettings();
-  assert.equal(settings.find(s => s.key === 'checkInStatus').value, '尚未签到');
+  const settings = await source.getSettings();
+  assert.equal(settings.find(s => s.role === 'login').loggedIn, true);
+  assert.equal(storage.has('checkInMessage:999'), false);
+  assert.equal(storage.has('lastCheckInDate:999'), false);
   await source.getComic({ comicId: '500000' });
   assert.ok(storage.get('lastCheckInDate:999'));
   await source.onAction({ key: 'logout' });

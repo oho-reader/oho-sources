@@ -28,7 +28,10 @@ const settings = [
   //  form:['username','password']} and a role:'logout' button.
   // getSettings() must return the source's current loggedIn state. The host
   // hides form items from the source list and renders them on the login page.
-  // form can also reference alternate login buttons (for example Cookie login).
+  // form can also reference alternate login buttons (for example WebView login).
+  // All form fields start empty and are NOT saved as settings. onAction receives
+  // {key,values}, for example values.password; never read form inputs via settings.
+  // Only login OR logout is shown. Persist verified sessions, clear them on logout.
   // A regular button can use actionLabel:'Refresh' for a short pill button;
   // otherwise it is a tappable row with an icon, never an extra 'Execute' label.
 ];
@@ -225,7 +228,7 @@ defineSource({
     return [...settings, { key: "status", type: "text", label: "Account", value: token ? "Configured" : "Guest" }];
   },
 
-  async onAction({ key }) {
+  async onAction({ key, values }) {
     if (key !== "test") throw new oho.Error("unsupported", "Unknown action");
     // Uses the active session and saved settings; local writes persist immediately.
     // Connection tests are optional. Keep remote connection checks read-only.

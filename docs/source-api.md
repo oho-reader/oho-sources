@@ -45,7 +45,7 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `resolveCover` | `{url}` | ImageRequest | 否 |
 | `transformImage` | `{bytes,context}` | Uint8Array，最终编码图片 | 否 |
 | `getSettings` | `{}` | Setting[]；替代静态 settings | 否 |
-| `onAction` | `{key}` | `null` 或 `{message?}` | 有按钮时必需 |
+| `onAction` | `{key,values}` | `null` 或 `{message?}` | 有按钮时必需 |
 | `onSettingChanged` | `{key,value}` | null | 否 |
 | `getFavoriteFolders` | `{}` | FavoriteFolder[] | 声明 favorites 时必需 |
 | `getFavoriteComics` | `{folderId,page}` 或 `{folderId,cursor}` | FavoriteComicPage | 声明 favorites 时必需 |
@@ -410,11 +410,11 @@ defineSource({
   {key:'logout',type:'button',label:'注销',role:'logout'},
   ```
   每个源最多一个 login 入口；有 logout 时必须有 login。`getSettings()` 根据源保存的认证状态更新 `loggedIn`，宿主不得依据用户名、密码或 token 已填写来猜测登录成功，也不把保存的会话状态等同于远端实时验证。
-- 未登录显示「登录 + 登录图标」，不显示注销；已登录显示「重新登录 + 刷新图标」和「注销 + 退出图标」。账户操作位于普通设置之后。重新登录附带「点击此处如果登录已过期」说明。
+- 未登录仅显示「登录 + 登录图标」；已登录仅显示「注销 + 退出图标」。账户操作位于普通设置之后，登录过期时可先注销再登录。
 - `form` 引用的项目仅在独立登录页面出现，不能重复引用，也不能引用带 role 的项目；支持 textfield、备用登录 button 和说明 text。因此 EH 可将备用 Cookie 字段及 Cookie 登录按钮放入网页登录入口的 form，而非在主设置列表平铺。
-- 登录页面只在提交时保存发生变化的输入，再调用选中的 `onAction`；秘密字段不回显，留空保留旧值；点击字段的清除图标后提交可显式清除已保存值。取消输入不保存；登录失败留在页面显示错误，允许重试；源的动态 `loggedIn:true` 确认后才关闭页面。没有 form 的登录入口直接调用源 action，可用于纯 WebView 登录。普通设置与按钮仍保留原有立即保存行为。
+- 登录页面的所有输入初始为空，不读取或保存为设置；提交时通过 `onAction({key,values})` 的 `values` 对象传递本次表单的 textfield 值（包括空字符串，不包括禁用字段）。登录 action 与 form 内备用按钮均可接收同一份临时输入；普通动作的 `values` 为 `{}`。源只在认证成功后保留实际所需的 Cookie／凭据和状态，注销时清除。取消输入不保存；登录失败留在页面显示错误，允许重试；源的动态 `loggedIn:true` 确认后才关闭页面。没有 form 的登录入口直接调用源 action，可用于纯 WebView 登录。普通设置与按钮仍保留原有立即保存行为。
 - secret 文本仅显示「已设置 / 未设置」，编辑时不回显旧值，确认空字符串可清除。
-- 设置按钮在正式 runtime 中运行，读取已经保存的设置，写入 Cookie、state、secrets 无需额外确认。操作返回的 `message` 用于展示结果。测试连接完全可选，不是设置保存的前置条件。
+- 设置按钮在正式 runtime 中运行，普通配置读取已保存的设置，登录表单读取 `values`；写入 Cookie、state、secrets 无需额外确认。操作返回的 `message` 用于展示结果。测试连接完全可选，不是设置保存的前置条件。
 - 每次设置保存或按钮操作结束后，宿主使该 source 浏览缓存失效，并重新读取动态设置。返回内容页时重新加载；后续 hook/操作失败不回滚已保存的值或凭据。
 - 修改服务器地址、CDN 等设置是否清理既有凭据，由 source 的 `onSettingChanged` 判断，宿主不自动清理。
 

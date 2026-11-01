@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const crypto=require('node:crypto');
 const path=require('node:path');
-const code=fs.readFileSync(path.join(__dirname,'../sources/eh.js'),'utf8');
+const code=fs.readFileSync(path.join(__dirname,'../sources/ehentai.js'),'utf8');
 const EH='https://e-hentai.org',EX='https://exhentai.org',F='https://forums.e-hentai.org';
 const ID='12345/abcdef1234';
 const plain=x=>JSON.parse(JSON.stringify(x));
@@ -98,7 +98,7 @@ const creds=()=>({ipb_member_id:'7',ipb_pass_hash:'hash'});
 const authHandler=(url)=>url.origin===F?forum():site();
 
 test('manifest and source contract, no forbidden capabilities or globals',()=>{
-  const {source}=load(); assert.equal(JSON.parse(code.match(/@oho-source\s*([\s\S]*?)\*\//)[1]).id,'eh');
+  const {source}=load(); assert.equal(JSON.parse(code.match(/@oho-source\s*([\s\S]*?)\*\//)[1]).id,'ehentai');
   assert.equal(source.readingMode,'gallery');assert.equal(source.tagSystem,'ehtag');
   assert.deepEqual(plain(source.pagination),{search:'cursor',getList:'cursor',getFavoriteComics:'cursor'});
   for(const h of ['getChapters','getChapter','sendComment','rateComic','createFavoriteFolder'])assert.equal(source[h],undefined);
@@ -252,18 +252,18 @@ test('favorite uncertain write acknowledged only by fresh state, not replayed',a
   let fav='none';const {source,requests}=load((u,r)=>{if(r.method==='POST'){fav='0';throw Object.assign(new Error('timeout'),{code:'timeout'});}return detail({fav});});await source.setFavorite({comicId:ID,folderId:'0'});assert.equal(requests.length,3);
 });
 test('cookie login validates forum uid and EH/EX access with host-only secure cookies',async()=>{
-  const {source,jar,storage}=load(authHandler,{values:creds()});await source.onAction({key:'cookieLogin'});assert.equal(storage.get('authStatus').uid,'7');assert.equal(storage.get('authStatus').ex,true);
+  const {source,jar,storage}=load(authHandler);await source.onAction({key:'cookieLogin',values:creds()});assert.equal(storage.get('authStatus').uid,'7');assert.equal(storage.get('authStatus').ex,true);
   for(const base of [EH,EX,F])for(const c of jar.get(base)){assert.equal(c.domain,undefined);assert.equal(c.secure,true);assert.equal(c.httpOnly,true);assert.equal(c.path,'/');}
 });
 test('EX denied cannot erase successful EH identity',async()=>{
-  const {source,storage}=load(u=>u.origin===EX?'sadpanda':authHandler(u),{values:creds()});await source.onAction({key:'cookieLogin'});assert.equal(storage.get('authStatus').uid,'7');assert.equal(storage.get('authStatus').eh,true);assert.equal(storage.get('authStatus').ex,false);assert.match(storage.get('authStatus').error,/EX/);
+  const {source,storage}=load(u=>u.origin===EX?'sadpanda':authHandler(u));await source.onAction({key:'cookieLogin',values:creds()});assert.equal(storage.get('authStatus').uid,'7');assert.equal(storage.get('authStatus').eh,true);assert.equal(storage.get('authStatus').ex,false);assert.match(storage.get('authStatus').error,/EX/);
 });
 test('candidate failure rolls back old cookies/status/UA; stale identity is not accepted',async()=>{
   const jar=new Map([[EH,[{name:'old',value:'session'}]],[EX,[{name:'igneous',value:'old'}]]]);const storage=new Map([['authUA','old UA'],['authStatus',{account:'old',uid:'9',eh:true,ex:true}]]);
-  const {source}=load(u=>u.origin===F?forum('9'):site(),{values:creds(),jar,storage});const old=plain([...jar]);await err(source.onAction({key:'cookieLogin'}),'loginRequired');assert.deepEqual(plain([...jar]).filter(([,v])=>v.length),old);assert.equal(storage.get('authUA'),'old UA');assert.equal(storage.get('authStatus').uid,'9');
+  const {source}=load(u=>u.origin===F?forum('9'):site(),{values:creds(),jar,storage});const old=plain([...jar]);await err(source.onAction({key:'cookieLogin',values:creds()}),'loginRequired');assert.deepEqual(plain([...jar]).filter(([,v])=>v.length),old);assert.equal(storage.get('authUA'),'old UA');assert.equal(storage.get('authStatus').uid,'9');
 });
 test('cookie input missing required, delimiters and control characters rejected before mutation',async()=>{
-  for(const values of [{},{...creds(),ipb_pass_hash:'a;b'},{...creds(),star:'a\nb'},{...creds(),igneous:'a,b'}]){const {source,requests}=load(authHandler,{values});await assert.rejects(source.onAction({key:'cookieLogin'}));assert.equal(requests.length,0);}
+  for(const values of [{},{...creds(),ipb_pass_hash:'a;b'},{...creds(),star:'a\nb'},{...creds(),igneous:'a,b'}]){const {source,requests}=load(authHandler);await assert.rejects(source.onAction({key:'cookieLogin',values}));assert.equal(requests.length,0);}
 });
 test('WebView cancellation preserves valid session unchanged',async()=>{
   const jar=new Map([[EH,[{name:'ipb_member_id',value:'9'}]]]);const storage=new Map([['authStatus',{uid:'9',eh:true}]]);const old=plain([...jar]);const {source,requests}=load(authHandler,{jar,storage,webError:'cancelled'});await err(source.onAction({key:'webLogin'}),'cancelled');assert.deepEqual(plain([...jar]),old);assert.equal(requests.length,0);assert.equal(storage.get('authStatus').uid,'9');
@@ -273,11 +273,11 @@ test('WebView trusts only EH/forum/EX cookie collection; supplements metadata an
   const {source,jar,storage,requests}=load(authHandler,{webAuth});await source.onAction({key:'webLogin'});assert.equal(storage.get('authUA'),'Auth UA');assert.ok(requests.every(r=>r.headers['User-Agent']==='Auth UA'));assert.equal(jar.get(EX).find(c=>c.name==='igneous').value,'exonly');assert.equal(jar.get(EH).some(c=>c.name==='igneous'||c.name==='star'),false);
 });
 test('page title alone does not prove EX access or forum identity',async()=>{
-  const a=load(u=>u.origin===EX?'<title>ExHentai.org</title>':authHandler(u),{values:creds()});await a.source.onAction({key:'cookieLogin'});assert.equal(a.storage.get('authStatus').ex,false);
-  const b=load(()=>'<title>E-Hentai Forums</title>',{values:creds()});await err(b.source.onAction({key:'cookieLogin'}),'loginRequired');
+  const a=load(u=>u.origin===EX?'<title>ExHentai.org</title>':authHandler(u),{values:creds()});await a.source.onAction({key:'cookieLogin',values:creds()});assert.equal(a.storage.get('authStatus').ex,false);
+  const b=load(()=>'<title>E-Hentai Forums</title>',{values:creds()});await err(b.source.onAction({key:'cookieLogin',values:creds()}),'loginRequired');
 });
 test('domain switch preserves other-site cookies; logout clears sessions/status/UA',async()=>{
-  const {source,jar,values,storage}=load(authHandler,{values:creds()});await source.onAction({key:'cookieLogin'});const old=plain([...jar]);values.domain=EX;await source.onSettingChanged({key:'domain',value:EX});assert.deepEqual(plain([...jar]),old);await source.onAction({key:'logout'});assert.equal(jar.size,0);assert.equal(storage.has('authStatus'),false);assert.equal(storage.has('authUA'),false);const s=await source.getSettings();assert.equal(s.find(x=>x.key==='accountStatus').value,'未验证');
+  const {source,jar,values,storage}=load(authHandler);await source.onAction({key:'cookieLogin',values:creds()});const old=plain([...jar]);values.domain=EX;await source.onSettingChanged({key:'domain',value:EX});assert.deepEqual(plain([...jar]),old);await source.onAction({key:'logout'});assert.equal(jar.size,0);assert.equal(storage.has('authStatus'),false);assert.equal(storage.has('authUA'),false);const s=await source.getSettings();assert.equal(s.find(x=>x.role==='login').loggedIn,false);
 });
 test('site dnext omitting default filters is restored safely, not rejected',async()=>{
   const {source,requests}=load(u=>list('gltc',EH,u.searchParams.has('next')?null:EH+'/?next=999'));
@@ -316,10 +316,17 @@ test('key cache eviction is bounded, reconstructs evicted gallery on demand',asy
   const before=requests.filter(r=>r.url.includes('/s/')).length;await source.resolveImage({comicId:'1/abcdef1234',pageIndex:0,page:{id:'1'}});assert.equal(requests.filter(r=>r.url.includes('/s/')).length,before+1);
 });
 test('account validation fails closed on EH unavailable and preserves old session',async()=>{
-  const jar=new Map([[EH,[{name:'old',value:'old'}]]]);const {source,storage}=load(u=>u.origin===F?forum():u.origin===EH?{status:500,body:'offline'}:site(),{jar,values:creds()});await err(source.onAction({key:'cookieLogin'}),'permissionDenied');assert.equal(jar.get(EH)[0].name,'old');assert.equal(storage.has('authStatus'),false);
+  const jar=new Map([[EH,[{name:'old',value:'old'}]]]);const {source,storage}=load(u=>u.origin===F?forum():u.origin===EH?{status:500,body:'offline'}:site(),{jar,values:creds()});await err(source.onAction({key:'cookieLogin',values:creds()}),'permissionDenied');assert.equal(jar.get(EH)[0].name,'old');assert.equal(storage.has('authStatus'),false);
 });
-test('verify updates visible status independently; stale success is cleared on invalid login',async()=>{
-  let valid=true;const {source,storage}=load(u=>valid?authHandler(u):'<title>login</title>');await source.onAction({key:'verify'});assert.equal(storage.get('authStatus').ex,true);valid=false;await err(source.onAction({key:'verify'}),'loginRequired');const s=await source.getSettings();assert.equal(s.find(x=>x.key==='exStatus').value,'未确认');assert.match(s.find(x=>x.key==='authError').value,/论坛/);
+test('settings expose only domain/account; form credentials are transient',async()=>{
+  const {source}=load(authHandler,{values:creds()});
+  const visible=async()=>{const s=await source.getSettings(),login=s.find(x=>x.role==='login');return plain(s.filter(x=>x.role?x.role===(login.loggedIn?'logout':'login'):!login.form.includes(x.key)).map(x=>x.key));};
+  assert.deepEqual(await visible(),['domain','cookieLogin']);
+  const domain=source.settings.find(x=>x.key==='domain');assert.equal(domain.default,EH);assert.deepEqual(plain(domain.options),[{value:EH,label:'e-hentai.org'},{value:EX,label:'exhentai.org'}]);
+  await err(source.onAction({key:'cookieLogin'}),'loginRequired');
+  await source.onAction({key:'cookieLogin',values:creds()});assert.deepEqual(await visible(),['domain','logout']);
+  await source.onAction({key:'logout'});assert.deepEqual(await visible(),['domain','cookieLogin']);
+  await err(source.onAction({key:'verify'}),'unsupported');
 });
 test('WebView foreign-cookie-only result cannot adopt old valid session',async()=>{
   const jar=new Map([[F,[{name:'ipb_member_id',value:'9'},{name:'ipb_pass_hash',value:'old'}]]]);const {source,requests}=load(authHandler,{jar,webAuth:{cookies:[{url:'https://evil.test',name:'ipb_member_id',value:'7'},{url:'https://evil.test',name:'ipb_pass_hash',value:'hash'}]}});await err(source.onAction({key:'webLogin'}),'loginRequired');assert.equal(requests.length,0);assert.equal(jar.get(F)[0].value,'9');
@@ -359,7 +366,7 @@ test('successful user content is never a page-level error signal',async()=>{
   assert.equal((await load(()=>html).source.getComments({comicId:ID,page:1})).items[0].content,words);
   assert.equal((await load(()=>thumbs().replaceAll('page</a>',words+'</a>')).source.getThumbnails({comicId:ID})).items.length,2);
   const auth=load(u=>authHandler(u)+`<p>${words}</p>`,{values:creds()});
-  await auth.source.onAction({key:'cookieLogin'});assert.equal(auth.storage.get('authStatus').ex,true);
+  await auth.source.onAction({key:'cookieLogin',values:creds()});assert.equal(auth.storage.get('authStatus').ex,true);
 });
 test('successful API image markup and ordinary image filenames are not errors',async()=>{
   for(const filename of ['captcha.jpg','cloudflare.png','not-logged-in.jpg','IP-banned.jpg','quota-exceeded.jpg','limit.jpg']) {

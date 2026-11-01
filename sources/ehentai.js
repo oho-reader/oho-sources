@@ -1,5 +1,5 @@
 /* @oho-source
-{"id":"eh","name":"EHentai 漫画画廊","version":"0.1.0","apiVersion":1,"description":"EH/EX gallery adapter; no content supplied"}
+{"id":"ehentai","name":"ehentai","version":"0.1.0","apiVersion":1,"description":"EH/EX gallery adapter; no content supplied"}
 */
 // Independent Oho implementation. Protocol research: venera-app/venera-configs
 // ehentai.js @ a04e05591f7832f7166d6660546613c114d6738a. That tree has no
@@ -12,11 +12,10 @@ const cookieNames = ['ipb_member_id', 'ipb_pass_hash', 'igneous', 'star'];
 // EH exclusion bitmap is NOT the visual category order in the reference.
 const categories = { Misc: 1, Doujinshi: 2, Manga: 4, ArtistCG: 8, GameCG: 16, ImageSet: 32, Cosplay: 64, AsianPorn: 128, NonH: 256, Western: 512 };
 const settings = [
-  {key:'domain', type:'dropdown', label:'站点', default:EH, options:[{value:EH,label:'EH'},{value:EX,label:'EX'}]},
-  {key:'webLogin', type:'button', label:'网页登录（推荐）', role:'login', loggedIn:false, form:[...cookieNames,'cookieLogin']},
-  ...cookieNames.map(key => ({key, type:'textfield', label:key, secret:true})),
-  {key:'cookieLogin', type:'button', label:'使用备用 Cookie 登录', icon:'login'},
-  {key:'verify', type:'button', label:'验证账号与访问权限', icon:'refresh'},
+  {key:'domain', type:'dropdown', label:'域名', default:EH, options:[{value:EH,label:'e-hentai.org'},{value:EX,label:'exhentai.org'}]},
+  {key:'cookieLogin', type:'button', label:'登录', role:'login', loggedIn:false, form:[...cookieNames,'webLogin']},
+  ...cookieNames.map(key => ({key, type:'textfield', label:key+(['ipb_member_id','ipb_pass_hash'].includes(key)?'（必填）':'（选填）'), secret:true})),
+  {key:'webLogin', type:'button', label:'通过 WebView 登录', icon:'login'},
   {key:'logout', type:'button', label:'注销', role:'logout'},
 ];
 const filters = [
@@ -362,7 +361,7 @@ async function validateAccount() {
   return status;
 }
 function cookieValue(value) { if(typeof value!=='string' || /[\s;,\u0000-\u001f\u007f]/.test(value) || value.length>4096) fail('invalidData','Cookie 包含分隔符或控制字符'); return value; }
-async function login(web) {
+async function login(web,values={}) {
   let candidate={},ua=null;
   if(web) {
     const auth=await oho.webview.open({url:FORUM+'/index.php?act=Login&CODE=00',title:'EH 论坛登录，完成后点击完成'});
@@ -386,7 +385,7 @@ async function login(web) {
     }
   } else {
     const cookies=[];
-    for(const name of cookieNames) { const value=(await oho.settings.get(name))||''; cookieValue(value); if(value) cookies.push({name,value,path:'/',secure:true,httpOnly:true}); }
+    for(const name of cookieNames) { const value=values[name]??''; cookieValue(value); if(value) cookies.push({name,value,path:'/',secure:true,httpOnly:true}); }
     candidate={[FORUM]:cookies.filter(c=>c.name!=='igneous'),[EH]:cookies.filter(c=>c.name!=='igneous'),[EX]:cookies};
   }
   const supplied=candidate[FORUM]||[];
@@ -497,16 +496,12 @@ defineSource({
   },
   async getSettings() {
     const status=await oho.storage.get('authStatus');
-    return [...settings.map(item=>item.role==='login'?{...item,loggedIn:!!status?.uid}:item),{key:'accountStatus',type:'text',label:'账号',value:status?.account||'未验证'},
-      {key:'ehStatus',type:'text',label:'EH',value:status?.eh?'可访问':'未确认'},
-      {key:'exStatus',type:'text',label:'EX',value:status?.ex?'可访问':'未确认'},
-      {key:'authError',type:'text',label:'验证提示',value:status?.error||'未验证的状态不代表当前可用'}];
+    return settings.map(item=>item.role==='login'?{...item,loggedIn:!!status?.uid}:item);
   },
-  async onAction({key}) {
+  async onAction({key,values={}}) {
     if(key==='webLogin') return login(true);
-    if(key==='cookieLogin') return login(false);
-    if(key==='logout') { await oho.cookies.clear(); await oho.storage.remove('authUA'); await oho.storage.remove('authStatus'); for(const name of cookieNames) await oho.secrets.remove(name); clearCache(); return {message:'已退出。备用 Cookie 设置由宿主只读配置管理，请手动清空四个备用字段。'}; }
-    if(key==='verify') { try { const status=await validateAccount(); await oho.storage.set('authStatus',status); return {message:'账号 '+status.account+'；'+(status.error||'EH/EX 可访问')}; } catch(e) { await oho.storage.set('authStatus',{error:e.message,eh:false,ex:false}); throw e; } }
+    if(key==='cookieLogin') return login(false,values);
+    if(key==='logout') { await oho.cookies.clear(); await oho.storage.remove('authUA'); await oho.storage.remove('authStatus'); for(const name of cookieNames) await oho.secrets.remove(name); clearCache(); return {message:'已注销'}; }
     fail('unsupported','未知操作');
   },
   async onSettingChanged({key}) { if(key==='domain') clearCache(); },
