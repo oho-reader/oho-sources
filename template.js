@@ -90,7 +90,9 @@ defineSource({
   // Required. Summary fields + optional detail fields; omitted fields stay unchanged.
   async getComic({ comicId }) {
     requireComic(comicId);
-    return { ...comic, description: "Replace the demo data with website parsing.", status: "ongoing" };
+    return { ...comic, description: "Replace the demo data with website parsing.", status: "ongoing",
+      updatedAt: "2026-10-31T00:00:00Z", viewCount: 0, likeCount: 0, related: [],
+    };
   },
 
   // Required. Called afresh when opening the directory; no persistent directory cache.
@@ -147,6 +149,32 @@ defineSource({
         { title: "Adventure", target: { kind: "tag", id: "adventure" } },
       ] },
     ];
+  },
+
+  // Optional dynamic home. The host passes the explore entry target unchanged.
+  async getHome({ target }) {
+    return { sections: [{ id: "featured", title: "Featured", comics: [comic],
+      more: { kind: "latest" } }] };
+  },
+
+  // Optional; replaces static listFilters/explore filters for this target.
+  // UI must validate saved choices against CURRENT options/defaults.
+  async getListFilters({ target }) {
+    return [{ key: "sort", type: "dropdown", label: "Sort", default: "latest",
+      options: [{ value: "latest", label: "Latest" }, { value: "popular", label: "Popular" }] }];
+  },
+
+  // Only the currently selected source interprets input. No host numeric guessing.
+  async resolveInput({ input }) {
+    return input.trim() === "demo" ? { comicId: "demo" } : null;
+  },
+
+  // Read-only, plain text, one-based direct pages. No post-comment hook.
+  // Item: {id, author, content, createdAt?, timeText?, avatarUrl?}.
+  // createdAt needs a real timezone; preserve unknown local dates as timeText.
+  async getComments({ comicId, page }) {
+    requireComic(comicId);
+    return { items: [], totalPages: 1 };
   },
 
   async getList({ target, page, filters = {} }) {
@@ -213,3 +241,31 @@ defineSource({
 // HTML parsing example:
 // const nodes = await oho.html.select(response.body, ".comic a");
 // nodes[0] => { text: "Title", html: "Title", attributes: { href: "/comic/1" } }
+
+// Generic crypto (Promise methods, not WebCrypto):
+// const digest = await oho.crypto.md5(await oho.crypto.encode("abc", "utf8"));
+// const hex = await oho.crypto.decode(digest, "hex");
+// const plain = await oho.crypto.aesEcbDecrypt({bytes: cipher, key: rawKey, padding: "pkcs7"});
+// Raw key: 16/24/32 bytes, no derivation or IV. "none" keeps all decrypted bytes.
+// encode(text, "base64"/"hex") parses text to bytes; decode reverses it.
+// Never log keys, plaintext credentials, cookies or tokens.
+//
+// Generic static JPEG/PNG/WebP transform (GIF must skip transform at resolveImage):
+// const {width, height} = await oho.image.info(bytes);
+// return await oho.image.compose({bytes, width, height, format: "png",
+//   pieces: [{sx:0,sy:0,width,height,dx:0,dy:0}]});
+// PNG preserves alpha. Regions must be in bounds; account for remainder rows.
+//
+// Single-folder favorites alternative (keep existing multi-folder hooks otherwise):
+// favorites: {folders:true, membership:"single"},
+// getFavoriteStates({comicIds}) => [{comicId:"42",isFavorited:true,folderIds:null}]
+// null membership = unknown, NOT false; null folderIds = unknown, NOT [].
+// setFavorite({comicId,folderId}) => null; string = desired folder, null = remove.
+// Source MUST re-read membership before write. Unknown => stateUnknown, no writes.
+// Add only if not favorited, then move; already favorited => move only.
+// Remove only if favorited. Toggle uncertainty => re-read, never blind replay.
+// Move uncertainty => outcomeUnknown, no auto-retry or folder traversal.
+// Host serializes same-comic calls, but cannot prevent external races.
+// Declare only actual folder capabilities; id "0" is not intrinsically writable.
+
+// Picture names: use URL path basename, strip suffix at its LAST dot, never fixed-length slicing.

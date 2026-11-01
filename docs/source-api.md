@@ -34,6 +34,10 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `resolveImage` | `{comicId,chapterId,pageIndex,page}` | ImageRequest | 是 |
 | `search` | `{query,page,filters}` | ComicPage | 否 |
 | `getList` | `{target,page,filters}` | ComicPage | 否 |
+| `getHome` | `{target}` | `{sections: HomeSection[]}` | 否；动态分区首页 |
+| `getListFilters` | `{target}` | dropdown Setting[] | 否；有此 hook 时必须有 getList |
+| `getComments` | `{comicId,page}` | CommentPage | 否；只读 |
+| `resolveInput` | `{input}` | `{comicId}` 或 null | 否；只询问当前选中源 |
 | `getCategories` | `{}` | CategoryGroup[] | 否；实现时必须有 getList |
 | `resolveCover` | `{url}` | ImageRequest | 否 |
 | `transformImage` | `{bytes,context}` | Uint8Array，最终编码图片 | 否 |
@@ -42,6 +46,8 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `onSettingChanged` | `{key,value}` | null | 否 |
 | `getFavoriteFolders` | `{}` | FavoriteFolder[] | 声明 favorites 时必需 |
 | `getFavoriteComics` | `{folderId,page}` | FavoriteComicPage | 声明 favorites 时必需 |
+| `getFavoriteStates` | `{comicIds}` | FavoriteState[] | single membership 必需，其他源可选 |
+| `setFavorite` | `{comicId,folderId:string\|null}` | null | single membership 必需；目标状态，不是 toggle |
 | `createFavoriteFolder` | `{name}` | `{id}` | favorites.create 为 true 时必需 |
 | `renameFavoriteFolder` | `{folderId,name}` | null | 文件夹支持 rename 时必需 |
 | `deleteFavoriteFolder` | `{folderId}` | null | 文件夹支持 delete 时必需 |
@@ -58,6 +64,9 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
     {kind: "format", group: "文件类型", name: "zip"}, // 仅展示
   ],
   description: "...", status: "ongoing", // 可选；status 为站点状态文本
+  updatedAt: "2026-10-31T00:00:00Z", // 可选；ISO 日期时间，必须含时区
+  viewCount: 123, likeCount: "1.2万", // 可选；非负整数或站点非空展示文本；仅展示，不提供点赞动作
+  related: [{id: "43", title: "Related", coverUrl: "https://example.org/43.jpg"}], // 详情可选
 }
 // 字段省略：保留已有值。明确 null：清空可选字段。
 // kind/name：必需的非空字符串；kind 表示语义，不决定详情页分组。
@@ -120,6 +129,66 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 // 封面不持久缓存，source 卸载或请求失败时允许显示默认封面。
 ```
 
+## 动态推荐、只读评论与输入直达
+
+```js
+// 在 explore 声明首页入口，target 原样传入 getHome。
+explore: [{id: "home", title: "推荐", target: {kind: "home"}}],
+async getHome({target}) {
+  return {sections: [
+    {id: "recommend", title: "为你推荐", comics: [{id: "42", title: "Title"}],
+     more: {kind: "category", id: "recommend"}},
+    {id: "latest", title: "最近更新", comics: []},
+  ]};
+}
+// HomeSection.id 在本次首页内唯一且稳定，title 非空，comics 是摘要数组。
+// more 可省略/null；提供时为 getList 使用的 JSON target，不是 URL。
+// 没有 getHome 的 source 保留简单 getList 列表；ExploreService.getHome
+// 提供首屏列表的单分区适配，既有 getPage 行为不变。
+
+async getListFilters({target}) {
+  // 例如按 category 的类型、周期返回选项；不得依赖先请求 getCategories。
+  return [{key: "period", type: "dropdown", label: "周期", default: "week",
+    options: [{value: "week", label: "本周"}, {value: "month", label: "本月"}]}];
+}
+// 实现时替代该 target 的静态 listFilters / explore[].filters；[] 表示无筛选。
+// 不实现则继续使用静态声明。声明不持久缓存：入口/刷新重新加载。
+// 应用必须用当前返回的 key/options 验证保存的选择，不可沿用旧选项；
+// 无效值回落到当前 default，无默认值则省略该 key。有效用户选择保留。
+// UI 保存选择时按 source + 栏目/target 隔离；分页使用同一份选项快照。
+// 应用侧 ExploreService.getFilters(entry,target:...) / CategoryService.getFilters(entry)
+// 加载声明；getPage/getTargetPage 的可选 filterGroups 参数接收该快照，
+// 并用 sourceFilterValues(groups,choices) 校验。省略 filterGroups 则每次重新加载。
+// 刷新/重新进入时必须重载声明，不能复用上一次列表的 filterGroups。
+// 设置、按钮动作和替换源沿用 revision 失效；动态首页无独立持久缓存。
+
+async getComments({comicId, page}) {
+  return {items: [{id: "comment-1", author: "Reader", content: "Plain text",
+    createdAt: "2026-10-31T00:00:00Z", timeText: "站点原始时间", avatarUrl: "https://example.org/avatar.jpg"}],
+    totalPages: 1};
+}
+// page 从 1 开始，支持任意页直接寻址；totalPages 必填正整数，空页至少1。
+// id 在当前页唯一，尽量采用稳定服务端 ID；author/content 为非空纯文本。
+// createdAt、timeText、avatarUrl 可省略/null；createdAt 必须带时区，avatarUrl 为 HTTP(S)。
+// timeText 为非空纯展示文本，保留无法确定时区的站点日期，不猜测转换。
+// UI 优先格式化 createdAt，否则显示 timeText。
+// source 负责把 HTML 转为文本；宿主不解释 HTML、不加载内嵌资源、不发送评论。
+
+async resolveInput({input}) {
+  // 仅该站点支持时才解释数字/jm 前缀；宿主不在多个源之间猜测纯数字。
+  const match = /^(?:jm)?([0-9]+)$/i.exec(input.trim());
+  return match ? {comicId: match[1]} : null;
+}
+// 以上数字/jm 只是实现示例，不是所有 source 的默认行为。
+// 只由当前选中源先解释输入，未识别/null 或无 hook 时继续原搜索流程。
+// 返回 source-local comicId，sourceId 由当前选中源决定，不允许 hook 指向其他源。
+// UI 调用 ComicsService.resolveInput(selectedSourceId,input)，非 null 时
+// 用 ComicsService.detailsByIdentity(identity) 请求 getComic 后进入详情，无需已有列表摘要。
+```
+
+详情新增 updatedAt/viewCount/likeCount/related 仅按需加载，不新增持久化缓存。
+字段省略保留旧详情值，明确 null 清空；related:null 清空为 []。相关漫画身份属于同一 source。
+
 ## 网络收藏
 
 ```js
@@ -137,13 +206,46 @@ async getFavoriteComics({folderId, page}) {
 - `favorites.folders` 是必填 boolean，显式声明网站是否有文件夹概念，不根据返回数量推断。`true` 时先展示文件夹列表，即使只有一个文件夹；支持创建时在列表末尾显示创建入口，支持删除的文件夹可长按确认删除。
 - `folders: false` 时直接展示漫画列表；`getFavoriteFolders` 仍返回且必须只返回一个稳定的收藏容器，用于传递 `folderId` 和成员操作能力，空收藏也返回该容器。该容器不可声明 rename/delete，且 favorites 不可声明 create 为 true。
 - 文件夹 id 唯一且稳定；name 非空；count 可选非负整数。文件夹按服务器返回顺序展示。
-- capabilities 可选，仅允许 rename/delete/add/remove；每项必须实现对应 hook。动态分类可只读成员，仅开放重命名和删除。
+- capabilities 可选，仅允许 rename/delete/add/remove；每项必须实现对应 hook（single 模式 add/remove 使用 setFavorite）。动态分类可只读成员，仅开放重命名和删除。
 - 网络收藏仅按网站默认顺序展示，不提供排序、自定义排序、筛选或搜索。不声明 sorts、reorder、reorderFolders 或相应排序 hooks，宿主也不传入 sort/filter/query 参数。
 - FavoriteComicPage 使用 ComicPage 漫画结构和从 1 开始的直接页码；**totalPages 必需且至少为 1**，空收藏返回 items:[]、totalPages:1。浏览时仅读取用户请求的当前页，不预取或拼接全部分页；支持上一页、下一页及按页码跳转。
 - 漫画可额外提供 addedAt（ISO 日期时间）；使用真实服务端日期，不捏造缺失值。LANraragi 使用漫画的 date_added 标签日期，而非不存在的分类成员加入日期。
-- 变更操作成功后返回，失败抛错，不吞掉网站错误；添加和移除成员应幂等。批量变更可能部分成功，宿主会提示并允许重试，不声称跨网站事务回滚。
+- 多夹模式变更操作成功后返回，失败抛错，不吞掉网站错误；addFavorite/removeFavorite 应幂等。批量变更可能部分成功，不声称跨网站事务回滚。单夹模式使用下面的安全目标状态契约，不把远程 toggle 当幂等操作。
 - 宿主的“转换为本地”读取整个网络收藏夹后，单次事务复制到新建或已有本地文件夹。按 (sourceId,id) 去重，使用复制时间，不改变远端，不保留持续同步关系；读取失败或取消不落地半成品。
 - 详情页收藏入口允许选择本地或网络目标；能力不支持的操作不显示。测试注入 fake SourceRuntime，不启动真实 JS 引擎。
+
+
+### 单册单夹与精确状态
+
+```js
+favorites: {folders: true, membership: "single", create: false},
+// membership 省略或 "multiple" 保留现有多夹行为。
+async getFavoriteStates({comicIds}) {
+  return [
+    {comicId: "42", isFavorited: true, folderIds: null},
+    {comicId: "43", isFavorited: false, folderIds: []},
+    {comicId: "44", isFavorited: null, folderIds: null},
+  ];
+}
+async setFavorite({comicId, folderId}) {
+  // folderId:string = 收藏/移至该夹；null = 独立取消网络收藏。
+  // 实现下面安全语义；成功返回 null，失败抛错。
+}
+```
+
+- `isFavorited` 必填 `true/false/null`，null 是 unknown，绝不能当 false。
+- `folderIds` 省略/null 表示归属未知，不能当 []，也不能据此预选任何文件夹；[] 表示已知没有归属。成员状态与夹归属是两个独立维度，已收藏但归属未知完全有效。false 不能同时有非空 folderIds；unknown 不能声称非空归属。
+- 返回状态 ID 唯一且只能来自请求；请求最多 200 个唯一非空 ID。应用的 NetworkFavorites.states 将其分为每次最多4册的串行 hook 调用，避免每册读取站点详情时整个200册批次耗尽单 hook 30秒预算；source 内应限制4并发，失败后 drain 已开始的请求再抛错，不遗留后台任务。缺少某个 ID 的结果由 NetworkFavorites 补为 `{isFavorited:null,folderIds:null}`。single 的已知 folderIds 最多一个。宿主不得遍历全部文件夹推断归属。
+- single 必须实现 getFavoriteStates、setFavorite，并声明每个文件夹的可写能力。文件夹 `id:"0"` 没有固有含义；“全部”等聚合夹不声明 add，宿主不能将其作为普通可写夹。
+- 打开选择页先查所选册，unknown 不预选；已收藏但夹未知明确显示。single UI 只选一个目标。已收藏显示“移至此文件夹”，未收藏显示“收藏到此文件夹”，并提供独立取消收藏。
+- **source 的 setFavorite 必须在写前再次读取最新状态**。unknown 不写，抛 `stateUnknown`。未收藏时才 toggle 添加然后 move，已收藏只 move；移除仅已收藏时 toggle，已未收藏时无操作成功。
+- toggle 超时/网络结果不明后重新读取状态，禁止盲重放。确认达到目标成员状态后才继续；仍 unknown 抛 `outcomeUnknown`。move 结果未知也抛 `outcomeUnknown`，不盲重试、不遍历文件夹查归属。明确的服务端拒绝与结果未知必须区分；空对象或任意消息文本不等于写成功，按 endpoint 确认成功字段。
+- JM 在发送 toggle/move 前持久化不确定标记，按 uid+comicId 隔离。move 未确认会跨 runtime 锁定该册添加/移动，独立取消仍可用，但失败的取消不能擦除原 move 锁。用户在网站核对后，可在源设置输入漫画编号并确认解除锁定；重新进入选择页后再操作。不会自动重放 move 或遍历收藏夹核对。
+- JM 自动签到的尝试日期、完成日期、结果按 uid 隔离，单日自动失败不重复刷，允许人工重试；自动请求使用短 HTTP deadline，不影响已经成功的内容读取，不重放原读写。
+- NetworkFavorites.set 对同一 `(sourceId,comicId)` 的调用跨包装实例串行；只调用 hook 一次，不实现 toggle、全请求重放或自动重试。source 可另做同册串行，不能声称与其他客户端的并发修改绝对原子。
+- 独立取消必须有相应 `remove` capability；不能因为 single 或 setFavorite 存在就把只读容器当成可取消。成功写入另一目标后，同册其他目标的旧 success 回执失效，unknown 回执仍谨慎保留。
+- 成功后 UI 重新读状态；失败/结果未知不得标记已保存，也不应把同一请求自动重试。重新操作必须重新读取最新状态。批量操作逐册执行，可能部分完成。
+- `NetworkFavorites.states(ids)` 提供精确状态（无 hook 时全部 unknown）；`singleMembership` 和 `canReadStates` 供 UI 分支；`set(id,folder:folder)` 设置目标，`set(id)` 取消。现有多夹 add/remove hooks 保持不变。
 
 ## 分类目录
 
@@ -166,7 +268,7 @@ async getCategories() {
 - 应用按 source 切换，按返回顺序展示分组与文字入口，不自动混入 `explore` 栏目。
 - 点击入口进入独立漫画列表；`target` 原样交给 `getList`，初始 `page:1`、`filters:{}`。
 - 分类目录不提供手动刷新；设置确认后自动失效，返回分类页时重新加载。缺少 hook 的 source 显示空状态。
-- 分类结果列表的筛选控件由 `listFilters` 声明；选择按 source 单独保存，与搜索、探索独立。
+- 分类结果列表优先使用 `getListFilters({target})`，否则使用 `listFilters`；选择按 source + target 保存，与搜索、探索独立。
 - 不依赖 `getCategories` 留下的内存状态；单独调用 `getList` 也必须有效。
 
 ## 搜索选项
@@ -206,7 +308,7 @@ listFilters: [
 ```
 
 - 探索与分类结果列表通过「筛选与排序」面板编辑，点击「应用」才生效，并从第一页重新请求。
-- 探索按栏目保存选择，分类结果按 source 保存；两者与搜索选项互不影响。
+- 探索按栏目保存选择，分类结果及首页“更多”按 source + target 保存；两者与搜索选项互不影响。
 - `explore[].filters` 如声明则覆盖该栏目的 `listFilters`。已有的 switch/textfield 默认值仍会传入，面板当前只展示 dropdown。
 - 分页、刷新、重试使用同一份筛选快照；移除的 key/value 不会传给 source，回落到新默认值。
 - 布尔条件可声明为字符串值 `"true"` / `"false"` 的单选组，由 source 转换成站点参数。
@@ -263,6 +365,7 @@ const response = await oho.http.request({
   headers: {Referer: "https://example.org/"},
   body: {query: "demo"}, // 可选；JSON 对象、字符串或 Uint8Array
   responseType: "json", // text（默认）/json/bytes
+  timeoutMs: 8000, // 可选；1..25000 整数，整个请求 deadline；默认25000
 });
 // => {status, url, headers: {"content-type":["..."]}, body}
 // body：string / JSON / Uint8Array。4xx/5xx 不自动抛错，由 source 判断。
@@ -323,14 +426,46 @@ await oho.cookies.set(target, auth.cookies.filter(cookie => cookie.url === targe
 - source 可在 `onAction` 主动登录，也可在请求 hook 判断登录失效或网站验证后调用，成功后自行继续/重试；宿主不自动识别 Cloudflare、不自动重放请求。后台下载不弹窗。
 - Cloudflare 等可能绑定 User-Agent、IP 或浏览器特征，返回 `userAgent` 供 source 按需要用于后续请求，但不保证所有验证都能通过或凭据可复用。不会自动破解挑战。
 
-### 预留能力：尚未连接，当前返回 unsupported
+### 通用 crypto（非浏览器 WebCrypto）
 
 ```js
-await oho.image.compose({
-  bytes, width: 800, height: 1200,
-  pieces: [{sx:0,sy:0,width:400,height:600,dx:400,dy:600}],
-}); // 未来由宿主解码、裁切/拼接、重新编码，返回 Uint8Array。
+const bytes = await oho.crypto.encode("abc"); // 默认 UTF-8 => Uint8Array
+const digest = await oho.crypto.md5(bytes);   // 16 个原始字节，非 hex 文本
+const hex = await oho.crypto.decode(digest, "hex"); // 小写 hex 字符串
+const raw = await oho.crypto.encode(hex, "hex");
+const b64 = await oho.crypto.decode(bytes, "base64");
+const same = await oho.crypto.encode(b64, "base64");
+const plain = await oho.crypto.aesEcbDecrypt({bytes: ciphertext, key: rawKey,
+  padding: "pkcs7"}); // Uint8Array
+const text = await oho.crypto.decode(plain); // 严格 UTF-8
 ```
+
+- 所有方法返回 Promise。`encode(text,encoding)` 将文本表示解析为 Uint8Array；`decode(bytes,encoding)` 将字节转为字符串。encoding 只支持 `utf8`（默认）、`hex`、`base64`。
+- hex 必须偶数长度、仅十六进制字符；输出小写。base64 为标准字母表、正确 `=` padding，不接受空白或 URL-safe 变体。UTF-8 解码不替换无效字节。
+- bytes/key 必须 Uint8Array，不接受 number[]、字符串或自动密码派生。AES 为 ECB，无 IV；key 为原始 16/24/32 字节（AES-128/192/256），不是自动 UTF-8/MD5 后的值，源自行 encode/派生。
+- ciphertext 必须 16 字节对齐。padding 默认为 `pkcs7`，校验并移除完整填充，空密文无效；`none` 不移除任何字节，可处理空输入。不支持 zero padding。
+- 二进制输入/codec 输出最多 8 MiB；文本输入最多 16 Mi 字符；超限 limitExceeded，格式/填充错误 invalidData，不包含输入或密钥值。不记录运算内容日志。
+- 成熟 Dart crypto/PointyCastle 实现，后台 isolate 顺序执行，全应用最多接纳4个任务，满时 busy；不承诺浏览器 crypto/subtle 或加密算法集合。
+
+### 通用图像尺寸与区域拼接
+
+```js
+const {width, height} = await oho.image.info(bytes);
+const result = await oho.image.compose({
+  bytes, width, height, format: "jpeg", quality: 90,
+  pieces: [{sx:0,sy:600,width:800,height:600,dx:0,dy:0},
+           {sx:0,sy:0,width:800,height:600,dx:0,dy:600}],
+}); // Uint8Array，FINAL encoded image bytes，可直接从 transformImage 返回
+```
+
+- 已通过 AppDependencies 接通：后台 isolate 使用 Dart image 库读取编码尺寸、解码、区域复制、编码，不阻塞 UI；全应用一次一个任务，最多接纳4个，满时 busy。
+- info 支持静态 JPEG/PNG/WebP，返回编码像素 `{width,height}`，不自动旋转 EXIF；compose 支持相同输入。GIF/动画由 source 跳过 transform，不转成静态首帧；其他格式返回 unsupported。普通阅读未变，不要求所有图片经过这些方法。
+- compose 的 width/height 为输出画布正整数。坐标从左上起，sx/sy 为原图起点，dx/dy 为输出起点，width/height 为该片区域正整数，不缩放。所有区域必须完全在原图/输出画布内，禁止越界裁切、负数和小数。
+- 按 pieces 顺序直接复制，重叠后片覆盖前片。PNG 输出保留 alpha，未写区域透明；JPEG 不保留 alpha，未写区域黑色。format 默认 jpeg，仅支持 jpeg/png，quality 为1..100整数，默认90，仅影响 JPEG。
+- 输入和最终输出各最多32 MiB；输入/输出各最多24 Mi像素，单边最多32768；区域1..4096个，区域总面积最多48 Mi像素。解码前校验头部尺寸，编码后再校验输出字节数；这不是绝对内存沙箱。JS bridge 的 Uint8List→List→JsTypedArray 会额外复制，32 MiB 输出限额不保证能通过64 MiB JS heap。JM 对静态解扰页使用 JPEG quality95，接受有损重编码以减少 PNG 膨胀；不是大图内存保证。高分辨率真机内存、bridge容量及耗时尚未验证，fake/Node 测试不能证明这些能力。
+- 源处理图片名时先移除 query/fragment，取 URL path 最后一段，再按最后一个点去扩展名；不得固定剪掉4/5个字符，JPEG/WebP 等扩展名长度不同。
+- 对不能整除的高度，源根据 info 自行生成精确区域，包括余数；不内置网站特定条带规则。典型反转 [2,2,3] 高度条带应生成 sy:[4,2,0]、height:[3,2,2]、dy:[0,3,5]，不丢行。
+- 在线和下载都通过 SourcePlugin.readImage -> transformImage 使用最终字节，无额外下载专用 hook。
 
 ## 错误与生命周期
 
@@ -346,7 +481,7 @@ throw new oho.Error("requestFailed", "Website-specific failure"); // 普通失�
 - 总等待超时关闭 runtime；后续由 `SourceCatalog.load(id)` 重建。未保存的全局状态会丢失。
 - 内存限制不覆盖 Dart/网络；此机制不是绝对安全沙箱，只导入可信源。
 - 禁用停止调用但保留配置；卸载删除脚本、配置、凭据、Cookie，保留收藏/历史/下载。
-- 应用通过这些 hooks 接入 Explore、漫画详情和在线阅读；下载尚未接入。
+- 在线阅读与下载已共用 readImage/transformImage。动态分区、评论、输入直达与单夹收藏操作由应用 UI 调用相应 service/model；源仍需实现对应可选 hooks。
 
 ## Oho 应用侧接入与测试
 
