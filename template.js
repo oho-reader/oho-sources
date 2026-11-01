@@ -195,7 +195,10 @@ defineSource({
       options: [{ value: "latest", label: "Latest" }, { value: "popular", label: "Popular" }] }];
   },
 
-  // Only the currently selected source interprets input. No host numeric guessing.
+  // Input suggestions ask all enabled sources with this hook.
+  // Match source-specific IDs/prefixes here; the host does not restrict syntax.
+  // Return a source-local ID without fetching details; null means no shortcut.
+  // Normal search submission never invokes this hook.
   async resolveInput({ input }) {
     return input.trim() === "demo" ? { comicId: "demo" } : null;
   },

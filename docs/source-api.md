@@ -40,7 +40,7 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `getHome` | `{target}` | `{sections: HomeSection[]}` | 否；动态分区首页 |
 | `getListFilters` | `{target}` | dropdown/multiselect Setting[] | 否；有此 hook 时必须有 getList |
 | `getComments` | `{comicId,page}` | CommentPage | 否；只读 |
-| `resolveInput` | `{input}` | `{comicId}` 或 null | 否；只询问当前选中源 |
+| `resolveInput` | `{input}` | `{comicId}` 或 null | 否；输入建议询问已启用且声明此 hook 的源 |
 | `getCategories` | `{}` | CategoryGroup[] | 否；实现时必须有 getList |
 | `resolveCover` | `{url}` | ImageRequest | 否 |
 | `transformImage` | `{bytes,context}` | Uint8Array，最终编码图片 | 否 |
@@ -220,15 +220,21 @@ async getComments({comicId, page}) {
 // source 负责把 HTML 转为文本；宿主不解释 HTML、不加载内嵌资源、不发送评论。
 
 async resolveInput({input}) {
-  // 仅该站点支持时才解释数字/jm 前缀；宿主不在多个源之间猜测纯数字。
+  // 仅该站点支持时才解释数字；无需联网或提前获取作品详情。
   const match = /^(?:jm)?([0-9]+)$/i.exec(input.trim());
   return match ? {comicId: match[1]} : null;
 }
-// 以上数字/jm 只是实现示例，不是所有 source 的默认行为。
-// 只由当前选中源先解释输入，未识别/null 或无 hook 时继续原搜索流程。
-// 返回 source-local comicId，sourceId 由当前选中源决定，不允许 hook 指向其他源。
-// UI 调用 ComicsService.resolveInput(selectedSourceId,input)，非 null 时
-// 用 ComicsService.detailsByIdentity(identity) 请求 getComic 后进入详情，无需已有列表摘要。
+// 以上数字/jm 只是解析示例，不是所有 source 的默认行为。
+// 搜索首页和结果页将去除首尾空白后的非空输入交由 hook 匹配。
+// 例如 JM 源接受纯数字和不区分大小写的 jm 前缀；宿主不写死源特定规则。
+// 输入变化时保留已显示的建议层，匹配结果更新后替换建议，不匹配时关闭。
+// 删除不匹配字符恢复匹配后再次显示；待匹配期间不允许点击旧 ID。
+// 宿主询问所有已启用且声明 resolveInput 的源，不受当前搜索源限制；
+// 每个非 null 结果显示一条带源名称和 ID 的跳转建议，不提前请求 getComic。
+// 返回 source-local comicId，sourceId 由被询问的源决定，不允许 hook 指向其他源。
+// 点击建议进入该源的作品详情，由详情页请求 getComic；失败明确提示，不回退搜索。
+// 点击建议不写搜索历史；按回车始终执行当前源的普通 search 并正常记录历史，
+// 不再由 resolveInput 拦截搜索提交。
 ```
 
 详情新增 updatedAt/viewCount/likeCount/related 仅按需加载，不新增持久化缓存。
