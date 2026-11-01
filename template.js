@@ -28,6 +28,8 @@ const settings = [
 const comic = {
   id: "demo", // Stable source-local ID, never a list index.
   title: "Demo comic",
+  subtitle: "Original demo title", // Optional; retained in library/history snapshots.
+  rating: { value: 4.5, max: 5 }, // Optional; count only with real site data.
   coverUrl: "https://example.org/cover.jpg", // null clears the saved URL.
   tags: [
     // group is a source-defined display label, independent of semantic kind.
@@ -46,6 +48,20 @@ function requireComic(id) {
 
 defineSource({
   settings,
+  // Default readingMode:'chapters'. This runnable example uses chapter/page mode.
+  // Gallery alternative (replace chapter hooks, do not fabricate a chapter):
+  // readingMode:'gallery',
+  // async getGallery({comicId}) { return {title:'Gallery',pages:[{id:'1'}]}; },
+  // resolveImage({comicId,pageIndex,page}) has NO chapterId in gallery mode.
+  // IDs alone must reconstruct all pages after restart, without fetching every
+  // image page just to build the directory. Comic may override readingMode only
+  // when matching hooks exist; getChapters/getChapter must always be paired.
+  // Optional cursor lists, independently declared per implemented method:
+  // pagination:{search:'cursor',getList:'cursor',getFavoriteComics:'cursor'},
+  // Hooks then receive cursor:null|string, NOT page, return {items,nextCursor}.
+  // No fake totalPages. UI sequential next + cached previous, no direct jump.
+  // Bind cursor to query/filters/target/folder/domain; validate URL/path/params.
+  // Never allow arbitrary URL/cross-domain credentials/write-endpoint cursors.
   // Optional network favorites. Omit favorites and both read hooks if unsupported.
   // Read one requested page in website default order. No sorting/filtering/search.
   // Never declare write capabilities the website cannot persist.
@@ -64,7 +80,12 @@ defineSource({
   // Optional writes: createFavoriteFolder({name}) => {id};
   // renameFavoriteFolder({folderId,name}), deleteFavoriteFolder({folderId}),
   // addFavorite/removeFavorite({folderId,comicIds}) => null.
-  // Optional single-choice groups shown on the search entry page.
+  // Optional selection groups shown on the search entry page.
+  // Multiselect alternative (also valid for listFilters/explore filters):
+  // {key:'types',type:'multiselect',label:'Types',default:['a'],
+  //  options:[{value:'a',label:'A'},{value:'b',label:'B'}]}
+  // filters.types is string[], NEVER a JSON string. [] means none selected;
+  // dropdown remains string, including valid '0', not an absent value.
   // Values are remembered per source and passed to search({filters}).
   searchFilters: [
     { key: "field", type: "dropdown", label: "Search options", default: "all",
@@ -95,7 +116,7 @@ defineSource({
     };
   },
 
-  // Required. Called afresh when opening the directory; no persistent directory cache.
+  // Required in chapters mode. Called afresh; no persistent directory cache.
   // Return ascending finite `order`, across ALL pages; stable ties and unique IDs.
   // First item is the starting chapter. Empty pages must have nextCursor: null.
   async getChapters({ comicId, cursor = null }) {
@@ -109,7 +130,7 @@ defineSource({
     };
   },
 
-  // Required. IDs alone must work after process restart. Page order is array order.
+  // Required in chapters mode. IDs alone must work after restart; array order.
   async getChapter({ comicId, chapterId }) {
     requireComic(comicId);
     if (chapterId !== "main") throw new oho.Error("notFound", "Chapter not found");
@@ -204,6 +225,35 @@ defineSource({
     // The host invalidates browsing caches after saves and button actions.
   },
 
+  // Optional thumbnail hook (not a reader panel); detail lazily loads batches:
+  // async getThumbnails({comicId,cursor=null}) {
+  //   return {items:[{id:'t1',chapterId:'main',pageIndex:0,
+  //     image:{url:'https://example.org/sprite.jpg',
+  //       crop:{x:100,y:0,width:100,height:150}}}],nextCursor:null};
+  // }
+  // chapterId required in chapter mode, omitted in gallery mode. pageIndex is
+  // the ORIGINAL zero-based page, not batch-local. Stable unique thumbnail IDs.
+  // Standalone images omit crop; sprite crop uses integer pixels, CSS negative
+  // positions become positive offsets. Never return body images as thumbnails.
+  // Host bounds sprite cache/crops and follows target on tap. No offline thumbs
+  // required: offline reading uses downloaded body, not online thumbnail access.
+  // Optional body recovery; resolveImage can return JSON retryContext:{nl:'...'}:
+  // async onImageError({comicId,chapterId,pageIndex,page,request,error,attempt}) {
+  //   return null; // Or a fresh ImageRequest using request.retryContext.
+  // }
+  // Only network/timeout/5xx transport errors reach it, at most 3 alternates.
+  // No 4xx/business-error retry. Never replay account writes; check HTTP/API
+  // errors and quota placeholders yourself. Do not cache expiring final URLs.
+  // Optional tagSystem:'ehtag', with each COMPATIBLE tag carrying
+  // translation:{namespace:'female',name:'original english tag'}.
+  // Do not translate that identity or guess namespace for uploader/page count.
+  // Host changes display only, not raw tags/searchQuery/snapshots. The host owns
+  // dictionary download: first initialization, then foreground weekly Wi-Fi
+  // checks; failure keeps old text. Users can disable or manually update.
+  // EhTagTranslation/Database attribution/license/changes must be retained;
+  // chiefly CC BY-NC-SA 3.0 CN, some entries have additional source licenses.
+  // Source scripts do not fetch dictionaries. See docs/source-api.md.
+
   // Optional byte processing, invoked only when resolveImage returns `transform`.
   // async transformImage({ bytes, context }) {
   //   return bytes; // Uint8Array containing FINAL encoded image bytes.
@@ -262,7 +312,10 @@ defineSource({
 // null membership = unknown, NOT false; null folderIds = unknown, NOT [].
 // setFavorite({comicId,folderId}) => null; string = desired folder, null = remove.
 // Source MUST re-read membership before write. Unknown => stateUnknown, no writes.
-// Add only if not favorited, then move; already favorited => move only.
+// A website with toggle+move: add only if not favorited, then move;
+// already favorited => move only. With explicit assignment (EH), send the exact
+// target folder even for existing favorites; independent favdel for removal.
+// HTTP200/HTML alone never proves a write; confirm the fresh gallery state.
 // Remove only if favorited. Toggle uncertainty => re-read, never blind replay.
 // Move uncertainty => outcomeUnknown, no auto-retry or folder traversal.
 // Host serializes same-comic calls, but cannot prevent external races.

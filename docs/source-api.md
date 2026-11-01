@@ -29,13 +29,16 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | hook | 参数 | 返回 | 必需 |
 |---|---|---|---|
 | `getComic` | `{comicId}` | Comic | 是 |
-| `getChapters` | `{comicId,cursor:null\|string}` | ChapterPage | 是 |
-| `getChapter` | `{comicId,chapterId}` | ReadingChapter | 是 |
-| `resolveImage` | `{comicId,chapterId,pageIndex,page}` | ImageRequest | 是 |
-| `search` | `{query,page,filters}` | ComicPage | 否 |
-| `getList` | `{target,page,filters}` | ComicPage | 否 |
+| `getChapters` | `{comicId,cursor:null\|string}` | ChapterPage | chapters 模式必需，与 getChapter 成对 |
+| `getChapter` | `{comicId,chapterId}` | ReadingChapter | chapters 模式必需 |
+| `getGallery` | `{comicId}` | ReadingGallery，结构同 ReadingChapter | gallery 模式必需 |
+| `getThumbnails` | `{comicId,cursor:null\|string}` | ThumbnailPage | 否；详情底部懒加载 |
+| `resolveImage` | `{comicId,chapterId?,pageIndex,page}` | ImageRequest | 是；gallery 不传 chapterId |
+| `onImageError` | `{comicId,chapterId?,pageIndex,page,request,error,attempt}` | ImageRequest 或 null | 否 |
+| `search` | `{query,filters,page}` 或 `{query,filters,cursor}` | ComicPage | 否 |
+| `getList` | `{target,filters,page}` 或 `{target,filters,cursor}` | ComicPage | 否 |
 | `getHome` | `{target}` | `{sections: HomeSection[]}` | 否；动态分区首页 |
-| `getListFilters` | `{target}` | dropdown Setting[] | 否；有此 hook 时必须有 getList |
+| `getListFilters` | `{target}` | dropdown/multiselect Setting[] | 否；有此 hook 时必须有 getList |
 | `getComments` | `{comicId,page}` | CommentPage | 否；只读 |
 | `resolveInput` | `{input}` | `{comicId}` 或 null | 否；只询问当前选中源 |
 | `getCategories` | `{}` | CategoryGroup[] | 否；实现时必须有 getList |
@@ -45,7 +48,7 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `onAction` | `{key}` | `null` 或 `{message?}` | 有按钮时必需 |
 | `onSettingChanged` | `{key,value}` | null | 否 |
 | `getFavoriteFolders` | `{}` | FavoriteFolder[] | 声明 favorites 时必需 |
-| `getFavoriteComics` | `{folderId,page}` | FavoriteComicPage | 声明 favorites 时必需 |
+| `getFavoriteComics` | `{folderId,page}` 或 `{folderId,cursor}` | FavoriteComicPage | 声明 favorites 时必需 |
 | `getFavoriteStates` | `{comicIds}` | FavoriteState[] | single membership 必需，其他源可选 |
 | `setFavorite` | `{comicId,folderId:string\|null}` | null | single membership 必需；目标状态，不是 toggle |
 | `createFavoriteFolder` | `{name}` | `{id}` | favorites.create 为 true 时必需 |
@@ -56,7 +59,10 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 ```js
 // Comic：列表为摘要；详情也使用同一结构。
 {
-  id: "42", title: "Title", // 必需；漫画身份为 (sourceId, id)
+  id: "42", title: "Title", // 必需且非空；漫画身份为 (sourceId, id)
+  subtitle: "Original title", // 可选；副标题，不替代 title
+  rating: {value: 4.25, max: 5, count: 123}, // 可选；count 可省略，非负整数
+  readingMode: "chapters", // 可选；默认使用 defineSource.readingMode
   coverUrl: "https://example.org/cover.jpg", // 可选；只存 URL，失败用默认封面
   tags: [ // 可选；作者也是 tag；不同 source 不合并
     {kind: "author", group: "作者", name: "Author", searchQuery: "artist:Author"},
@@ -82,16 +88,26 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 ```
 
 ```js
-// ComicPage：search/getList 使用页码直接寻址，不使用 cursor/nextCursor。
+// ComicPage：未声明 pagination 的 search/getList 默认页码直接寻址。
 {items: [], totalPages: 10}
 // 请求 page 必需，是从 1 开始的正整数。必须支持独立请求任意页，
 // 不依赖先请求前序页，不得通过逐页请求来实现跳页。
 // totalPages 可省略；提供时必须为正整数，表示列表总页数，不是图片数。
 // 总数未知时宿主只校验正整数并尝试请求，不以空页推断总页数。
 // 目标页无内容返回 items: []；站点报错则抛出相应错误，宿主如实展示。
-// 仅支持服务端游标且不能直接寻址的网站无法满足此列表契约。
+// 仅支持游标的网站应显式声明 cursor 模式，不能伪造总页数或直接跳页。
 
-// ChapterPage：仅 getChapters 继续使用游标分页。
+// defineSource({pagination:{search:'cursor',getList:'cursor',getFavoriteComics:'cursor'}, ...})
+// 各方法独立声明；不声明或声明 'page' 保持页码模式。
+// cursor 模式只传 cursor（首次 null），不传 page：
+{items: [], nextCursor: null} // 每批必填；末批 null，非末批非空 opaque string
+// 不返回伪造 totalPages；cursor 模式 UI 不展示总页数或页码跳转，
+// 仅顺序下一批和已加载批次的上一批，刷新从 cursor:null 开始。
+// nextCursor 不得重复/循环。未知总数不能用固定上限代替。
+// cursor 需绑定 query/filters/target/folder/domain，验证其中的 URL 与参数，
+// 只允许预期只读路径，不得接受任意 URL、跨域 Cookie 泄露或写 endpoint。
+
+// ChapterPage：getChapters 始终使用游标分页，与列表 pagination 声明无关。
 {items: [], nextCursor: "opaque-token", totalPages: 10}
 // 初次 cursor 为 null；最后一页 nextCursor 必须为 null。
 // totalPages 可省略；提供时必须为正整数。
@@ -126,8 +142,37 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
  transform: {kind: "unscramble", seed: 12}} // 可选；传给 transformImage 的 context
 // 普通图片省略 transform。在线与下载共用相同解析/处理契约。
 // URL 可临时有效；应允许再次调用 resolveImage 获取最新地址。
+// retryContext: 任意有限 JSON，可选；随本次请求原样传给 onImageError。
+// 不要长期缓存最终 URL；短缓存 key/batch 应有边界、过期和账号/域名作用域。
 // 封面不持久缓存，source 卸载或请求失败时允许显示默认封面。
 ```
+
+## Gallery、缩略图与图片恢复
+
+`defineSource.readingMode` 默认 `'chapters'`；声明 `'gallery'` 时只要求 getComic/getGallery/resolveImage，不需要伪造章节。章节 hooks 若仍提供必须成对。Comic 可覆盖模式，但必须提供对应 hooks。gallery 的 getGallery({comicId}) 返回 `{title,pages:[{id,...任意JSON}]}`，一次返回全集顺序，不分页。comicId 必须足以在 runtime 重启后独立重建；不能依赖之前的目录或内存 key，也不能为了生成 page descriptors 逐页访问所有图片页。阅读器按数组顺序读取，pageIndex 为0起始，resolveImage 不带 chapterId。
+
+```js
+// 可选 getThumbnails，首次 cursor:null，按真实缩略图分页：
+{items:[{id:'thumb-1',pageIndex:0, // 稳定唯一 ID、真实原页索引
+  // chapters 模式必需 chapterId；gallery 必须省略。
+  image:{url:'https://example.org/sprite.jpg',headers:{Referer:'https://example.org/'},
+    crop:{x:100,y:0,width:100,height:150}}}],nextCursor:null}
+```
+
+- 独立缩略图不提供 crop；sprite 坐标从左上起，x/y 为非负整数、width/height 为正整数，必须在原图范围内。CSS 负 background-position 要取反，不能把裁切参数伪装成 URL 后缀。
+- 详情页底部按需加载，可重试失败批次；点击 target 进入对应 chapterId/pageIndex。索引不能在每批重新从0开始，也不能以正文图冒充缩略图。未实现 hook 时不生成替代缩略图；当前不提供 reader 缩略图面板。
+- 宿主校验目标和重复 ID/cursor；详情路由拥有有界 sprite transport/解码缓存。缩略图图片请求共用 source Cookie/headers，不触发正文 onImageError；crop 由宿主裁切。不要求离线下载缩略图，也不使在线缩略图成为离线阅读前置条件。
+- 在线阅读与下载统一走 resolveImage，离线阅读使用已下载正文。下载全部 gallery 时使用同一完整页面顺序，不创建网站伪章节。源不应依赖临时 URL 在离线时仍有效。
+- 已有已发布下载时，源禁用、卸载或详情请求失败可使用应用侧元数据快照；详情明确提示快照及原源错误，不表示实时源详情。离线章节目录整体使用已下载可读单元，不与部分网络目录拼接；恢复仍在本地的历史章节及页码，历史章节未下载时从本地首章开始。正常在线详情仍使用源完整章节目录，不因部分下载隐藏未下载章节。离线缩略图由本地正文读取，不调用 resolveImage/getThumbnails；本地导入流程不变。offline/sourceError 是应用侧状态，不属于 source JSON 契约。
+- onImageError 接收原 page、失败 request（含 retryContext）、error 与1起始 attempt；只在正文网络/超时或5xx等可恢复传输错误时自动调用，最多3次替代。普通4xx、权限/额度错误不自动重试；源的解析或恢复 hook 错误直接展示。返回 null 停止，返回新的 ImageRequest 再取图；不得盲重放账号写操作。源需要自行检查普通 HTTP 请求的4xx/5xx和API业务错误，不把额度占位图当正文。
+
+## 元数据快照与 EHTag 翻译
+
+- subtitle、rating、readingMode 与 tags 属于 Comic 快照：列表、详情及本地收藏/历史/稍后阅读沿用。rating.value/max 为有限数值，max>0、0<=value<=max，count 若有为非负整数；不从星图猜测评价人数。省略字段保留已有值，null 清空可选元数据；详情更新同样遵守此规则。
+- 兼容源声明 `tagSystem:'ehtag'`，每条兼容标签另附 `translation:{namespace:'female',name:'big breasts'}`。这是**原始英文数据身份**，与展示用 kind/group/name 独立；缺失身份或未命中时显示原文。不要将分类、上传者、页数随便归为 female，不要中文化 namespace/name。分类只有与词典 reclass 词条身份完全匹配时才能声明 translation。
+- 翻译只改变宿主展示，不改 tag 原文、searchQuery、分组身份或持久快照；searchQuery 仍由源提供站点 namespace+quoted tag 完整语法。namespace 一致且每项都有身份时，宿主才可翻译 group 行名。源不下载词典。
+- 宿主管理 EhTagTranslation/Database 离线纯文本译名。主要许可为 CC BY-NC-SA 3.0 中国大陆，部分词条另有来源许可；须保留数据库/贡献者署名、原许可链接与修改说明，不能声称数据库为 Oho 所有，不得将其用于未获许可的商业用途。来源：https://github.com/EhTagTranslation/Database ，许可：https://github.com/EhTagTranslation/Database/blob/master/LICENSE.md 。不包含释义图片或链接，不执行词典 HTML。
+- 标签翻译默认启用；首次无缓存的初始化可使用任意网络，后续自动检查仅前台 Wi-Fi、每周至多一次 HTTP 尝试（失败也节流），Wi-Fi 探测有独立节流。用户可关闭或手动更新；下载/校验失败继续使用已有缓存或原文，不阻塞阅读。更新校验并原子替换缓存，关闭/退出前台遵守取消策略，不让源脚本发起后台词典更新。
 
 ## 动态推荐、只读评论与输入直达
 
@@ -208,7 +253,7 @@ async getFavoriteComics({folderId, page}) {
 - 文件夹 id 唯一且稳定；name 非空；count 可选非负整数。文件夹按服务器返回顺序展示。
 - capabilities 可选，仅允许 rename/delete/add/remove；每项必须实现对应 hook（single 模式 add/remove 使用 setFavorite）。动态分类可只读成员，仅开放重命名和删除。
 - 网络收藏仅按网站默认顺序展示，不提供排序、自定义排序、筛选或搜索。不声明 sorts、reorder、reorderFolders 或相应排序 hooks，宿主也不传入 sort/filter/query 参数。
-- FavoriteComicPage 使用 ComicPage 漫画结构和从 1 开始的直接页码；**totalPages 必需且至少为 1**，空收藏返回 items:[]、totalPages:1。浏览时仅读取用户请求的当前页，不预取或拼接全部分页；支持上一页、下一页及按页码跳转。
+- FavoriteComicPage 使用 ComicPage 漫画结构。默认 page 模式从1直接寻址，**totalPages 必需且至少为1**，空收藏返回 items:[]、totalPages:1；仅读取请求页。声明 `pagination.getFavoriteComics:'cursor'` 则首次 cursor:null，返回 `{items,nextCursor}`，不传 page、不要求或伪造 totalPages；UI 只按已取得的 cursor 前进并回看已加载批次，不能按页码跳转。
 - 漫画可额外提供 addedAt（ISO 日期时间）；使用真实服务端日期，不捏造缺失值。LANraragi 使用漫画的 date_added 标签日期，而非不存在的分类成员加入日期。
 - 多夹模式变更操作成功后返回，失败抛错，不吞掉网站错误；addFavorite/removeFavorite 应幂等。批量变更可能部分成功，不声称跨网站事务回滚。单夹模式使用下面的安全目标状态契约，不把远程 toggle 当幂等操作。
 - 宿主的“转换为本地”读取整个网络收藏夹后，单次事务复制到新建或已有本地文件夹。按 (sourceId,id) 去重，使用复制时间，不改变远端，不保留持续同步关系；读取失败或取消不落地半成品。
@@ -238,7 +283,7 @@ async setFavorite({comicId, folderId}) {
 - 返回状态 ID 唯一且只能来自请求；请求最多 200 个唯一非空 ID。应用的 NetworkFavorites.states 将其分为每次最多4册的串行 hook 调用，避免每册读取站点详情时整个200册批次耗尽单 hook 30秒预算；source 内应限制4并发，失败后 drain 已开始的请求再抛错，不遗留后台任务。缺少某个 ID 的结果由 NetworkFavorites 补为 `{isFavorited:null,folderIds:null}`。single 的已知 folderIds 最多一个。宿主不得遍历全部文件夹推断归属。
 - single 必须实现 getFavoriteStates、setFavorite，并声明每个文件夹的可写能力。文件夹 `id:"0"` 没有固有含义；“全部”等聚合夹不声明 add，宿主不能将其作为普通可写夹。
 - 打开选择页先查所选册，unknown 不预选；已收藏但夹未知明确显示。single UI 只选一个目标。已收藏显示“移至此文件夹”，未收藏显示“收藏到此文件夹”，并提供独立取消收藏。
-- **source 的 setFavorite 必须在写前再次读取最新状态**。unknown 不写，抛 `stateUnknown`。未收藏时才 toggle 添加然后 move，已收藏只 move；移除仅已收藏时 toggle，已未收藏时无操作成功。
+- **source 的 setFavorite 必须在写前再次读取最新状态**。unknown 不写，抛 `stateUnknown`。toggle+move 站点：未收藏才 toggle 添加后 move，已收藏只 move，移除仅已收藏时 toggle。显式赋值站点（EH）：向目标夹明确赋值，已收藏可直接移动；null 使用独立删除值，不能用 toggle 猜测。已在目标夹/已未收藏则无操作成功；写后按 endpoint 明确信号或重新读取当前册确认，HTTP200及任意HTML不能证明成功。
 - toggle 超时/网络结果不明后重新读取状态，禁止盲重放。确认达到目标成员状态后才继续；仍 unknown 抛 `outcomeUnknown`。move 结果未知也抛 `outcomeUnknown`，不盲重试、不遍历文件夹查归属。明确的服务端拒绝与结果未知必须区分；空对象或任意消息文本不等于写成功，按 endpoint 确认成功字段。
 - JM 在发送 toggle/move 前持久化不确定标记，按 uid+comicId 隔离。move 未确认会跨 runtime 锁定该册添加/移动，独立取消仍可用，但失败的取消不能擦除原 move 锁。用户在网站核对后，可在源设置输入漫画编号并确认解除锁定；重新进入选择页后再操作。不会自动重放 move 或遍历收藏夹核对。
 - JM 自动签到的尝试日期、完成日期、结果按 uid 隔离，单日自动失败不重复刷，允许人工重试；自动请求使用短 HTTP deadline，不影响已经成功的内容读取，不重放原读写。
@@ -288,17 +333,17 @@ searchFilters: [
 ],
 ```
 
-- 每项为一个有标题的单选组，按声明顺序显示；当前只支持 `dropdown`，入口页呈现为按钮而非下拉框。
-- `key` 唯一且稳定，`label` 非空，`options` 非空且 `value` 为唯一非空字符串。`default` 如声明必须匹配选项；`enabled:false` 禁用该组交互。
+- 每项为有标题的选项组，按声明顺序显示；`dropdown` 为单选，`multiselect` 为多选。入口页呈现为按钮而非下拉框。多选 `default:["value",...]` 必须是有效且不重复的字符串数组，`[]` 表示明确全不选，不等于无值或默认全选。
+- `key` 唯一且稳定，`label` 非空，`options` 非空且 `value` 为唯一非空字符串。`dropdown.default` 如声明必须是匹配选项的字符串；`enabled:false` 禁用该组交互。
 - 用户选择按 source 在本地保存；首次使用采用默认值，无默认值则不选中，`filters` 省略该 key。
 - 更新 source 后，已移除的 key 或 value 不会传入请求，无效选择回落到新默认值。
-- 搜索收到 `{query,page,filters}`，其中 `filters` 为 `{[key]: value}`；同一次搜索的分页、刷新和重试使用同一份选项快照。
+- 搜索收到 `{query,page,filters}` 或声明 cursor 模式后的 `{query,cursor,filters}`。`filters` 中 dropdown 值为 string，多选值为 string[]，不是 JSON 编码字符串；`"0"` 是有效单选值。分页、刷新和重试使用同一份选项快照。
 - 切换 source 保留关键词和各自选项，不自动搜索；历史仅保存关键词，点击时使用当前 source 和选项。
 - source 在应用设置中拖动排序，搜索入口沿用顺序，只展示已启用且支持搜索的 source。
 
 ## 列表筛选
 
-在 `defineSource` 中声明可选的 `listFilters`，需要实现 `getList`。格式与 `searchFilters` 相同，只支持 `dropdown` 单选组。
+在 `defineSource` 中声明可选的 `listFilters`，需要实现 `getList`。格式与 `searchFilters` 相同，支持 `dropdown` 单选与 `multiselect` 多选组。
 
 ```js
 listFilters: [
@@ -309,7 +354,7 @@ listFilters: [
 
 - 探索与分类结果列表通过「筛选与排序」面板编辑，点击「应用」才生效，并从第一页重新请求。
 - 探索按栏目保存选择，分类结果及首页“更多”按 source + target 保存；两者与搜索选项互不影响。
-- `explore[].filters` 如声明则覆盖该栏目的 `listFilters`。已有的 switch/textfield 默认值仍会传入，面板当前只展示 dropdown。
+- `explore[].filters` 如声明则覆盖该栏目的 `listFilters`。已有的 switch/textfield 默认值仍会传入，面板展示 dropdown 与 multiselect。
 - 分页、刷新、重试使用同一份筛选快照；移除的 key/value 不会传给 source，回落到新默认值。
 - 布尔条件可声明为字符串值 `"true"` / `"false"` 的单选组，由 source 转换成站点参数。
 
@@ -344,7 +389,7 @@ defineSource({
     // 当前设置项已经保存；抛错不会回滚。
     // 探索和分类由宿主统一失效，无需 hook 主动刷新。
   },
-  // ...必需的四个内容 hooks
+  // ...当前 readingMode 所需的内容 hooks
 });
 ```
 
