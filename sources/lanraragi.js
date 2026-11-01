@@ -21,7 +21,7 @@ const sorts = [
 const settings = [
   { key: "baseUrl", type: "textfield", label: "服务器地址", default: "" },
   { key: "apiKey", type: "textfield", label: "API Key", secret: true },
-  { key: "connect", type: "button", label: "测试连接" },
+  { key: "connect", type: "button", label: "测试连接", actionLabel: "测试" },
 ];
 
 const filters = [

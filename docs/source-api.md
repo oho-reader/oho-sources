@@ -252,7 +252,7 @@ async getFavoriteComics({folderId, page}) {
 - `folders: false` 时直接展示漫画列表；`getFavoriteFolders` 仍返回且必须只返回一个稳定的收藏容器，用于传递 `folderId` 和成员操作能力，空收藏也返回该容器。该容器不可声明 rename/delete，且 favorites 不可声明 create 为 true。
 - 文件夹 id 唯一且稳定；name 非空；count 可选非负整数。文件夹按服务器返回顺序展示。
 - capabilities 可选，仅允许 rename/delete/add/remove；每项必须实现对应 hook（single 模式 add/remove 使用 setFavorite）。动态分类可只读成员，仅开放重命名和删除。
-- 网络收藏仅按网站默认顺序展示，不提供排序、自定义排序、筛选或搜索。不声明 sorts、reorder、reorderFolders 或相应排序 hooks，宿主也不传入 sort/filter/query 参数。
+- 网络收藏按 source 返回的服务端顺序展示，宿主不在本地重排、筛选或搜索。不声明 sorts、reorder、reorderFolders 或相应排序 hooks，宿主也不传入 sort/filter/query 参数。网站支持的收藏排序可声明为普通 source dropdown 设置，由 `getFavoriteComics` 读取并传入网站接口；设置变更后宿主递增 source revision，使收藏分页缓存失效并从第一页重新读取。例如 JM 的 `favoriteOrder` 为 `mr`（添加时间，默认）或 `mp`（更新时间），传入 `/favorite` 的 `o` 参数，不能复用搜索排序的标签含义。
 - FavoriteComicPage 使用 ComicPage 漫画结构。默认 page 模式从1直接寻址，**totalPages 必需且至少为1**，空收藏返回 items:[]、totalPages:1；仅读取请求页。声明 `pagination.getFavoriteComics:'cursor'` 则首次 cursor:null，返回 `{items,nextCursor}`，不传 page、不要求或伪造 totalPages；UI 只按已取得的 cursor 前进并回看已加载批次，不能按页码跳转。
 - 漫画可额外提供 addedAt（ISO 日期时间）；使用真实服务端日期，不捏造缺失值。LANraragi 使用漫画的 date_added 标签日期，而非不存在的分类成员加入日期。
 - 多夹模式变更操作成功后返回，失败抛错，不吞掉网站错误；addFavorite/removeFavorite 应幂等。批量变更可能部分成功，不声称跨网站事务回滚。单夹模式使用下面的安全目标状态契约，不把远程 toggle 当幂等操作。
@@ -393,7 +393,20 @@ defineSource({
 });
 ```
 
-- 设置逐项生效，没有草稿或全局确认。textfield 平时显示当前值，点击编辑后弹窗输入、确认保存；switch/dropdown 选择后立即保存。
+- 设置在漫画源列表内展开，普通项采用左侧标签、右侧控件；switch/dropdown 选择后立即保存，普通 textfield 通过编辑弹窗保存。没有全局确认。
+- button 默认是可点击的「标签 + 图标」行，不附加「执行」文案。可选 `icon` 为 `refresh/check/login/logout/play`，未声明时显示前进图标；可选 `actionLabel` 为右侧胶囊按钮的短文案，例如 `{key:'refresh',type:'button',label:'刷新域名列表',actionLabel:'刷新'}`。`actionLabel` 不用于账户角色按钮。
+- 账户入口用 button 的 `role:'login'` 声明，必须提供布尔 `loggedIn`，可选 `form` 是本次 `settings` 中的 key 数组。例如：
+  ```js
+  {key:'username',type:'textfield',label:'用户名'},
+  {key:'password',type:'textfield',label:'密码',secret:true},
+  {key:'login',type:'button',label:'登录',role:'login',loggedIn:false,
+   form:['username','password']},
+  {key:'logout',type:'button',label:'注销',role:'logout'},
+  ```
+  每个源最多一个 login 入口；有 logout 时必须有 login。`getSettings()` 根据源保存的认证状态更新 `loggedIn`，宿主不得依据用户名、密码或 token 已填写来猜测登录成功，也不把保存的会话状态等同于远端实时验证。
+- 未登录显示「登录 + 登录图标」，不显示注销；已登录显示「重新登录 + 刷新图标」和「注销 + 退出图标」。账户操作位于普通设置之后。重新登录附带「点击此处如果登录已过期」说明。
+- `form` 引用的项目仅在独立登录页面出现，不能重复引用，也不能引用带 role 的项目；支持 textfield、备用登录 button 和说明 text。因此 EH 可将备用 Cookie 字段及 Cookie 登录按钮放入网页登录入口的 form，而非在主设置列表平铺。
+- 登录页面只在提交时保存发生变化的输入，再调用选中的 `onAction`；秘密字段不回显，留空保留旧值；点击字段的清除图标后提交可显式清除已保存值。取消输入不保存；登录失败留在页面显示错误，允许重试；源的动态 `loggedIn:true` 确认后才关闭页面。没有 form 的登录入口直接调用源 action，可用于纯 WebView 登录。普通设置与按钮仍保留原有立即保存行为。
 - secret 文本仅显示「已设置 / 未设置」，编辑时不回显旧值，确认空字符串可清除。
 - 设置按钮在正式 runtime 中运行，读取已经保存的设置，写入 Cookie、state、secrets 无需额外确认。操作返回的 `message` 用于展示结果。测试连接完全可选，不是设置保存的前置条件。
 - 每次设置保存或按钮操作结束后，宿主使该 source 浏览缓存失效，并重新读取动态设置。返回内容页时重新加载；后续 hook/操作失败不回滚已保存的值或凭据。

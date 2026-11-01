@@ -316,20 +316,6 @@ test('automatic check-in failures are attempted once per day, manual retry is al
   assert.equal(requests.filter(r => new URL(r.url).pathname === '/daily_chk').length, 2);
 });
 
-test('uncertain moves are account scoped and require explicit acknowledgement', async () => {
-  const storage = logged();
-  storage.set('uncertainFavorite:100:500000', { stage: 'move', folderId: '7' });
-  const { source, requests } = load(url => url.pathname === '/album' ? album({ is_favorite: true }) : { status: 'ok' }, { storage, values: { favoriteRecoveryId: 'jm500000' } });
-  await rejectsCode(() => source.setFavorite({ comicId: '500000', folderId: '7' }), 'outcomeUnknown');
-  assert.equal(requests.length, 0);
-  await source.onAction({ key: 'favoriteRecovery' });
-  await source.setFavorite({ comicId: '500000', folderId: '7' });
-  assert.deepEqual(requests.map(r => new URL(r.url).pathname), ['/album', '/favorite_folder']);
-  storage.set('uncertainFavorite:999:500000', { stage: 'move', folderId: '7' });
-  await source.setFavorite({ comicId: '500000', folderId: '7' });
-  assert.ok(storage.has('uncertainFavorite:999:500000'), 'other account markers are not touched');
-});
-
 test('explicit cancellation can resolve uncertain move without replaying the move', async () => {
   const storage = logged();
   storage.set('uncertainFavorite:100:500000', { stage: 'move', folderId: '7' });

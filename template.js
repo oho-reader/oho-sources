@@ -22,7 +22,15 @@ const settings = [
   },
   { key: "highQuality", type: "switch", label: "High quality", default: true },
   { key: "token", type: "textfield", label: "Access token", secret: true },
-  { key: "test", type: "button", label: "Test plugin" },
+  { key: "test", type: "button", label: "Test plugin", icon: "check" },
+  // Account login alternative: declare credential fields as usual, then add
+  // {key:'login',type:'button',label:'Login',role:'login',loggedIn:false,
+  //  form:['username','password']} and a role:'logout' button.
+  // getSettings() must return the source's current loggedIn state. The host
+  // hides form items from the source list and renders them on the login page.
+  // form can also reference alternate login buttons (for example Cookie login).
+  // A regular button can use actionLabel:'Refresh' for a short pill button;
+  // otherwise it is a tappable row with an icon, never an extra 'Execute' label.
 ];
 
 const comic = {
@@ -63,7 +71,9 @@ defineSource({
   // Bind cursor to query/filters/target/folder/domain; validate URL/path/params.
   // Never allow arbitrary URL/cross-domain credentials/write-endpoint cursors.
   // Optional network favorites. Omit favorites and both read hooks if unsupported.
-  // Read one requested page in website default order. No sorting/filtering/search.
+  // Read one requested page in server order; never sort/filter pages locally.
+  // A website-specific ordering preference can be a settings dropdown, read by
+  // getFavoriteComics and sent to the server. The host passes no sort argument.
   // Never declare write capabilities the website cannot persist.
   // folders is required. false opens comics directly; return exactly one stable
   // container below, even when empty. It cannot declare rename/delete.

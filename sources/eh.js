@@ -13,11 +13,11 @@ const cookieNames = ['ipb_member_id', 'ipb_pass_hash', 'igneous', 'star'];
 const categories = { Misc: 1, Doujinshi: 2, Manga: 4, ArtistCG: 8, GameCG: 16, ImageSet: 32, Cosplay: 64, AsianPorn: 128, NonH: 256, Western: 512 };
 const settings = [
   {key:'domain', type:'dropdown', label:'站点', default:EH, options:[{value:EH,label:'EH'},{value:EX,label:'EX'}]},
-  {key:'webLogin', type:'button', label:'网页登录（推荐）'},
+  {key:'webLogin', type:'button', label:'网页登录（推荐）', role:'login', loggedIn:false, form:[...cookieNames,'cookieLogin']},
   ...cookieNames.map(key => ({key, type:'textfield', label:key, secret:true})),
-  {key:'cookieLogin', type:'button', label:'使用备用 Cookie 登录'},
-  {key:'verify', type:'button', label:'验证账号与访问权限'},
-  {key:'logout', type:'button', label:'退出登录'},
+  {key:'cookieLogin', type:'button', label:'使用备用 Cookie 登录', icon:'login'},
+  {key:'verify', type:'button', label:'验证账号与访问权限', icon:'refresh'},
+  {key:'logout', type:'button', label:'注销', role:'logout'},
 ];
 const filters = [
   {key:'categories',type:'multiselect',label:'分类',default:Object.keys(categories),options:Object.keys(categories).map(value=>({value,label:value}))},
@@ -497,7 +497,7 @@ defineSource({
   },
   async getSettings() {
     const status=await oho.storage.get('authStatus');
-    return [...settings,{key:'accountStatus',type:'text',label:'账号',value:status?.account||'未验证'},
+    return [...settings.map(item=>item.role==='login'?{...item,loggedIn:!!status?.uid}:item),{key:'accountStatus',type:'text',label:'账号',value:status?.account||'未验证'},
       {key:'ehStatus',type:'text',label:'EH',value:status?.eh?'可访问':'未确认'},
       {key:'exStatus',type:'text',label:'EX',value:status?.ex?'可访问':'未确认'},
       {key:'authError',type:'text',label:'验证提示',value:status?.error||'未验证的状态不代表当前可用'}];

@@ -23,17 +23,15 @@ const JM_SORT_FILTER = { key: "sort", type: "dropdown", label: "排序", default
 const JM_SETTINGS = [
   { key: "username", type: "textfield", label: "用户名" },
   { key: "password", type: "textfield", label: "密码", secret: true },
-  { key: "login", type: "button", label: "登录" },
-  { key: "logout", type: "button", label: "退出登录" },
-  { key: "apiDomain", type: "dropdown", label: "API 线路", default: "1", options: [1, 2, 3, 4].map(n => ({ value: String(n), label: "线路 " + n })) },
-  { key: "imageStream", type: "dropdown", label: "图片分流", default: "1", options: [1, 2, 3, 4].map(n => ({ value: String(n), label: "分流 " + n })) },
-  { key: "refreshDomainsOnStart", type: "switch", label: "首次请求时刷新域名", default: true },
-  { key: "refreshDomains", type: "button", label: "刷新域名列表" },
-  { key: "refreshImages", type: "button", label: "刷新图片线路" },
-  { key: "dailyCheckInTask", type: "switch", label: "使用时每日自动签到", default: false },
-  { key: "dailyCheckIn", type: "button", label: "立即签到" },
-  { key: "favoriteRecoveryId", type: "textfield", label: "已在网站核对的收藏漫画编号" },
-  { key: "favoriteRecovery", type: "button", label: "确认已核对，解除此册操作锁定" },
+  { key: "login", type: "button", label: "登录", role: "login", loggedIn: false, form: ["username", "password"] },
+  { key: "logout", type: "button", label: "注销", role: "logout" },
+  { key: "refreshDomains", type: "button", label: "刷新域名列表", actionLabel: "刷新" },
+  { key: "refreshDomainsOnStart", type: "switch", label: "启动时刷新域名列表", default: true },
+  { key: "apiDomain", type: "dropdown", label: "Api域名", default: "1", options: [1, 2, 3, 4].map(n => ({ value: String(n), label: String(n) })) },
+  { key: "imageStream", type: "dropdown", label: "图片分流", default: "1", options: [1, 2, 3, 4].map(n => ({ value: String(n), label: String(n) })) },
+  { key: "favoriteOrder", type: "dropdown", label: "收藏夹排序", default: "mr", options: [{ value: "mr", label: "添加时间" }, { value: "mp", label: "更新时间" }] },
+  { key: "dailyCheckInTask", type: "switch", label: "每日自动签到", default: false },
+  { key: "dailyCheckIn", type: "button", label: "手动签到", actionLabel: "签到" },
 ];
 let jmBoot = null;
 const jmCheckIns = new Map();
@@ -259,7 +257,7 @@ async function jmSetFavorite(comicId, folderId) {
     if (folderId !== null && (typeof folderId !== "string" || !/^\d+$/.test(folderId) || folderId === "0")) throw jmError("invalidData", "请选择可写的收藏夹");
     const pendingKey = "uncertainFavorite:" + jmId(await oho.storage.get("uid")) + ":" + id;
     const pending = await oho.storage.get(pendingKey);
-    if (pending && pending.stage === "move" && folderId !== null) throw jmError("outcomeUnknown", "上次移动结果未确认，请先在网站核对，再到源设置解除此册锁定；不会重复移动或遍历收藏夹");
+    if (pending && pending.stage === "move" && folderId !== null) throw jmError("outcomeUnknown", "上次移动结果未确认，请在网站核对并处理；为避免重复移动，已停止本次操作");
     const state = await jmState(id);
     if (state.isFavorited === null) throw jmError("stateUnknown", "无法确认当前收藏状态，未执行操作");
     const desired = folderId !== null;
@@ -317,8 +315,7 @@ defineSource({
   favorites: { folders: true, create: true, membership: "single" },
   async getSettings() {
     const uid = await oho.storage.get("uid");
-    const checkIn = uid ? await oho.storage.get("checkInMessage:" + jmId(uid)) : null;
-    return [...JM_SETTINGS, { key: "accountStatus", type: "text", label: "账户", value: uid ? "已登录" : "未登录" }, { key: "checkInStatus", type: "text", label: "签到结果", value: checkIn || "尚未签到" }, { key: "favoriteWarning", type: "text", label: "网络收藏", value: "每册只能属于一个收藏夹；已有收藏选择其他夹会移动。" }];
+    return JM_SETTINGS.map(item => item.role === "login" ? { ...item, loggedIn: !!uid } : item);
   },
   async onAction({ key }) {
     if (key === "login") {
@@ -343,15 +340,7 @@ defineSource({
       await jmContext(false);
       return { message: result.refreshed ? "域名列表已更新" : "刷新失败，已使用内置备用域名" };
     }
-    if (key === "refreshImages") return { message: "图片线路已更新：" + await jmRefreshImages() };
     if (key === "dailyCheckIn") return { message: await jmDaily(false) };
-    if (key === "favoriteRecovery") {
-      await jmRequireLogin();
-      const id = jmId(await oho.settings.get("favoriteRecoveryId"));
-      const pendingKey = "uncertainFavorite:" + jmId(await oho.storage.get("uid")) + ":" + id;
-      await oho.storage.remove(pendingKey);
-      return { message: "已解除 JM" + id + " 的操作锁定。此操作不更改远端收藏；下次仍会先查询当前状态。" };
-    }
     throw jmError("unsupported", "未知操作");
   },
   async onSettingChanged({ key }) {
@@ -524,7 +513,9 @@ defineSource({
     await jmRequireLogin(); jmPage(page);
     if (typeof folderId !== "string" || !/^\d+$/.test(folderId)) throw jmError("invalidData", "无效收藏夹");
     const host = await jmImageHost();
-    const data = jmObject(await jmApi("/favorite?folder_id=" + encodeURIComponent(folderId) + "&page=" + page + "&o=mr"));
+    const order = (await oho.settings.get("favoriteOrder")) || "mr";
+    if (order !== "mr" && order !== "mp") throw jmError("invalidData", "无效收藏夹排序");
+    const data = jmObject(await jmApi("/favorite?folder_id=" + encodeURIComponent(folderId) + "&page=" + page + "&o=" + order));
     return { items: jmArray(data.list).map(e => jmComic(e, host)), totalPages: jmTotal(data.total, 20) };
   },
   async createFavoriteFolder({ name }) {
