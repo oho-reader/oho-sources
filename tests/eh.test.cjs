@@ -76,19 +76,20 @@ function load(handler=()=>detail(),options={}) {
 }
 function detail({count=240,title='English title',fav='none',extra=''}={}) {
   const favorite=fav==='unknown'?'':fav==='none'?'<a id="favoritelink">Add to Favorites</a>':fav==='unsure'?'<a id="favoritelink">Edit Favorites</a>':`<div id="fav"><span style="background-position:0px -${2+19*Number(fav)}px"></span></div><a id="favoritelink">Edit Favorites</a>`;
-  return `<h1 id="gn">${title}</h1><h1 id="gj">日本語副題</h1><div id="gd1"><div style="background: url(https://ehgt.org/c.jpg)"></div></div><div id="gdc"><div class="cs">Manga</div></div><div id="gdn"><a>Uploader</a></div><div id="rating_label">Average: 4.25</div><span id="rating_count">17</span><div id="gdd"><table><tbody><tr><td class="gdt1">Posted:</td><td class="gdt2">2026-01-02 12:34</td></tr><tr><td class="gdt1">Length:</td><td class="gdt2">${count} pages</td></tr></tbody></table></div><div id="taglist"><a id="ta_female:big_breasts">big breasts</a><a title="language:english">english</a><a title="artist:alice">alice</a></div>${favorite}${extra}`;
+  return `<h1 id="gn">${title}</h1><h1 id="gj">日本語副題</h1><div id="gd1"><div style="background: url(https://ehgt.org/c.jpg)"></div></div><div id="gdc"><div class="cs">Manga</div></div><div id="gdn"><a>Uploader</a></div><div id="rating_label">Average: 4.25</div><span id="rating_count">17</span><div id="gdd"><table><tbody><tr><td class="gdt1">Posted:</td><td class="gdt2">2026-01-02 12:34</td></tr><tr><td class="gdt1">Length:</td><td class="gdt2">${count} pages</td></tr><tr><td class="gdt1">Language:</td><td class="gdt2">English TR</td></tr><tr><td class="gdt1">Favorited:</td><td class="gdt2" id="favcount">19 times</td></tr><tr><td class="gdt1">Parent:</td><td class="gdt2">None</td></tr><tr><td class="gdt1">Visible:</td><td class="gdt2">Yes</td></tr></tbody></table></div><div id="taglist"><a id="ta_female:big_breasts">big breasts</a><a title="language:english">english</a><a title="artist:alice">alice</a></div>${favorite}${extra}`;
 }
 function list(layout='gltc',base=EH,next=null) {
-  const content=`<a href="${base}/g/${ID}/"><div class="glink">List title</div></a><img src="data:stub" data-src="https://ehgt.org/cover.jpg"><div class="ir" style="background-position:-16px -21px"></div><div title="female:big breasts">big breasts</div>`;
+  const content=`<a href="${base}/g/${ID}/"><div class="glink">List title</div></a><img src="data:stub" data-src="https://ehgt.org/cover.jpg"><div class="ir" style="background-position:-16px -21px"></div><div title="female:big breasts">big breasts</div><div title="artist:alice">alice</div><div title="artist:bob">bob</div><div id="posted_12345">2026-01-02 12:34</div>`;
   const row=layout==='gl1t'?`<div class="gl1t">${content}</div>`:`<table class="itg ${layout}"><tbody><tr><th>header</th></tr><tr><td>${content}</td></tr></tbody></table>`;
   return row+(next?`<a id="dnext" href="${next.replace(/&/g,'&amp;')}">Next</a>`:'');
 }
 function thumbs({layout='gdtm',start=0,count=2,pages=[0,1],base=EH}={}) {
-  let html='<div id="gdt">';
+  const direct=layout==='gt100'||layout==='gt200';
+  let html=`<div id="gdt"${direct?` class="${layout}"`:''}>`;
   for(let i=start;i<start+count;i++) {
     const a=`${base}/s/key${i}/${12345}-${i+1}`;
     const image=layout==='gdtl'?'<img src="https://ehgt.org/thumb.jpg">':`<div style="width:100px;height:150px;background:transparent url(https://sprite.hath.network/s.jpg) -${i*100}px -20px"></div>`;
-    html+=layout==='gdtm'?`<div class="gdtm"><div style="width:100px;height:150px;background:transparent url(https://sprite.hath.network/s.jpg) -${i*100}px -20px"><a href="${a}">page</a></div></div>`:`<div class="${layout}"><a href="${a}">${image}</a></div>`;
+    html+=direct?`<a href="${a}">${image}</a>`:layout==='gdtm'?`<div class="gdtm"><div style="width:100px;height:150px;background:transparent url(https://sprite.hath.network/s.jpg) -${i*100}px -20px"><a href="${a}">page</a></div></div>`:`<div class="${layout}"><a href="${a}">${image}</a></div>`;
   }
   return html+'</div><table class="ptb"><tbody><tr>'+pages.map(p=>`<td><a href="${base}/g/${ID}/?p=${p}">${p+1}</a></td>`).join('')+'</tr></tbody></table>';
 }
@@ -114,6 +115,9 @@ test('strict direct input and canonical IDs, no pure gid guessing',async()=>{
 for(const layout of ['gltc','glte','gltm','gl1t'])test('list HTML layout '+layout,async()=>{
   const {source,selectors}=load(()=>list(layout,EX));const page=await source.search({query:'test',cursor:null});
   assert.equal(page.items.length,1);const c=page.items[0];assert.equal(c.id,ID);assert.equal(c.title,'List title');assert.equal(c.coverUrl,'https://ehgt.org/cover.jpg');assert.equal(c.rating.value,3.5);assert.equal(c.tags[0].translation.namespace,'female');assert.equal(c.badge,null);assert.equal(page.nextCursor,null);assert.equal(page.totalPages,undefined);assert.ok(selectors.includes('table.itg > tbody > tr, div.gl1t'));
+  assert.equal(c.subtitle,'alice、bob');assert.equal(c.footer,'2026-01-02 12:34');
+  const missing=load(()=>list(layout).replaceAll(/<div title="artist:[^"]+">[^<]*<\/div>/g,'').replace('<div id="posted_12345">2026-01-02 12:34</div>',''));
+  const absent=(await missing.source.search({query:'test'})).items[0];assert.equal(absent.subtitle,null);assert.equal(absent.footer,null);
   const language=load(()=>list(layout,EX).replace('big breasts</div>','big breasts</div><div title="language:chinese">chinese</div>'));
   const item=(await language.source.search({query:'test',cursor:null})).items[0];
   assert.deepEqual(plain(item.badge),{text:'chinese',tagGroup:'language'});
@@ -159,7 +163,18 @@ test('detail metadata raw tags namespace identities and unknown timezone retaine
   assert.deepEqual(plain(d.tags[0]),{kind:'genre',group:'female',name:'big breasts',searchQuery:'female:"big breasts$"',translation:{namespace:'female',name:'big breasts'}});
   assert.deepEqual(plain(d.badge),{text:'english',tagGroup:'language'});
   assert.equal(d.tags.find(t=>t.group==='language').searchQuery,'language:"english$"');
-  assert.equal(d.tags.find(t=>t.group==='上传者').translation,undefined);assert.equal(d.tags.find(t=>t.group==='分类').translation,undefined);assert.match(d.description,/240 pages/);assert.match(d.description,/2026-01-02 12:34/);assert.equal(d.updatedAt,undefined);
+  assert.equal(d.tags.find(t=>t.group==='上传者').translation,undefined);assert.equal(d.tags.find(t=>t.group==='分类').translation,undefined);assert.equal(d.description,null);assert.equal(d.updatedAt,undefined);
+  assert.deepEqual(plain(d.tags.filter(t=>t.kind==='info')),[
+    {kind:'info',group:'时间',name:'2026-01-02 12:34'},
+    {kind:'info',group:'页数',name:'240 pages'},
+    {kind:'info',group:'收藏',name:'19 times'},
+  ]);
+  assert.equal(d.tags.filter(t=>t.group==='language').length,1);
+  assert.equal(d.tags.some(t=>['None','Yes'].includes(t.name)),false);
+  assert.equal(d.tags.find(t=>t.group==='artist').name,'alice');
+  for(const html of [detail().replace('日本語副題','English title'),detail().replace('<h1 id="gj">日本語副題</h1>','')])assert.equal((await load(()=>html).source.getComic({comicId:ID})).subtitle,null);
+  const noLanguage=await load(()=>detail().replace('<a title="language:english">english</a>','')).source.getComic({comicId:ID});
+  assert.deepEqual(plain(noLanguage.tags.find(t=>t.group==='language')),{kind:'info',group:'language',name:'English TR'});
 });
 test('title cannot be empty, no fabricated page count',async()=>{
   await err(load(()=>detail({title:''})).source.getComic({comicId:ID}),'invalidData');
@@ -171,11 +186,21 @@ test('long gallery rebuild is O(1) HTTP, page IDs restart-safe',async()=>{
 });
 for(const layout of ['gdtm','gdtl','gt100','gt200'])test('thumbnail '+layout+' first and subsequent indices/crop',async()=>{
   const {source}=load(url=>thumbs({layout,start:url.searchParams.get('p')?2:0}));const a=await source.getThumbnails({comicId:ID});assert.equal(a.items[0].pageIndex,0);assert.ok(a.nextCursor);const b=await source.getThumbnails({comicId:ID,cursor:a.nextCursor});assert.equal(b.items[0].pageIndex,2);assert.equal(b.items[0].id,'3');assert.equal(b.nextCursor,null);
-  if(layout==='gdtl')assert.equal(b.items[0].image.crop,undefined);else assert.deepEqual(plain(b.items[0].image.crop),{x:200,y:20,width:100,height:150});
+  if(layout==='gdtl')assert.equal(b.items[0].image.crop,undefined);else {
+    assert.deepEqual(plain(b.items[0].image.crop),{x:200,y:20,width:100,height:150});
+    for(const position of ['0','0px','-0px']) {
+      const zero=load(()=>thumbs({layout}).replaceAll('-20px',position));
+      const crop=(await zero.source.getThumbnails({comicId:ID})).items[0].image.crop;
+      // JSON stringify erases -0, while the native bridge can preserve it as a double.
+      assert.equal(crop.x,0);assert.equal(crop.y,0);
+      assert.equal(Object.is(crop.x,-0),false);assert.equal(Object.is(crop.y,-0),false);
+    }
+  }
 });
 test('thumbnail pageIndex derives image link not DOM index, pagination context locked',async()=>{
   const {source}=load(()=>thumbs({start:19,count:1,pages:[]}));const a=await source.getThumbnails({comicId:ID});assert.equal(a.items[0].pageIndex,19);assert.equal(a.items[0].id,'20');assert.equal(a.nextCursor,null);
   const {source:s}=load(()=>thumbs());const b=await s.getThumbnails({comicId:ID});await err(s.getThumbnails({comicId:'55555/abcdef1234',cursor:b.nextCursor}),'invalidData');
+  await err(load(()=>'<div id="gdt" class="unknown"></div>').source.getThumbnails({comicId:ID}),'invalidData');
 });
 function readerHandler({mpv=false,api,showScript}={}) {
   return (url,r)=>{

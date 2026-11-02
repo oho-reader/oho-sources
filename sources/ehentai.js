@@ -162,14 +162,22 @@ async function parseComic(html,id,detail=false) {
   const languages=result.tags.filter(t=>t.group==='language' && !['translated','rewrite'].includes(t.name));
   result.badge=languages.length?{text:languages.map(t=>t.name).join(' / '),tagGroup:'language'}:null;
   if(cover) result.coverUrl=cover;
-  const subtitle=await text(html,detail?'#gj':'.glsubtitle'); if(subtitle) result.subtitle=subtitle;
+  const subtitle=detail?await text(html,'#gj'):result.tags.filter(t=>t.group==='artist').map(t=>t.name).join('、');
+  result.subtitle=subtitle && (!detail || subtitle!==result.title)?subtitle:null;
+  if(!detail) result.footer=await text(html,'[id^="posted_"]')||await text(html,'[id^="postedpop_"]')||null;
   const stars=await rating(html); if(stars) result.rating=stars;
   if(detail) {
     const category=await text(html,'#gdc .cs, #gdc .cn'); if(category) result.tags.push({kind:'category',group:'分类',name:category});
     const uploader=await text(html,'#gdn a'); if(uploader) result.tags.push({kind:'author',group:'上传者',name:uploader,searchQuery:quoted('uploader',uploader)});
-    const rows=await select(html,'#gdd tr'); const lines=[];
-    for(const row of rows) { const label=await text(row.html,'.gdt1'); const value=await text(row.html,'.gdt2'); if(label && value) lines.push(label+' '+value); }
-    result.description=lines.join('\n');
+    const groups={posted:'时间',length:'页数',favorited:'收藏'};
+    for(const row of await select(html,'#gdd tr')) {
+      const label=(await text(row.html,'.gdt1')).replace(/:$/,'').toLowerCase();
+      const value=await text(row.html,'.gdt2');
+      if(!value) continue;
+      const group=groups[label]||(label==='language' && !languages.length?'language':null);
+      if(group) result.tags.push({kind:'info',group,name:value});
+    }
+    result.description=null;
   }
   return result;
 }
@@ -245,8 +253,9 @@ async function thumbnailBatch(comicId,base,p=0,scope=cacheScope,deadline=null) {
   if(cached && Date.now()-cached.time<60000) return cached.promise;
   const promise=(async()=>{
     const html=await request(base+'/g/'+comicId+'/'+(p?'?p='+p:''),readBudget(deadline)); const entries=[];
-    for(const container of await select(html,'#gdt .gdtm, #gdt .gdtl, #gdt .gt100, #gdt .gt200')) {
-      const a=await first(container.html,'a');
+    // Current layouts put gt100/gt200 on #gdt itself, with direct anchor children.
+    for(const container of await select(html,'#gdt > a, #gdt .gdtm, #gdt .gdtl, #gdt .gt100, #gdt .gt200')) {
+      const a=container.attributes.href?container:await first(container.html,'a');
       if(!a?.attributes.href) continue; const page=imagePage(a.attributes.href,comicId,base);
       const img=await first(container.html,'img'); let url=img?.attributes['data-src']||img?.attributes.src; let crop;
       if(!url) {
@@ -255,11 +264,13 @@ async function thumbnailBatch(comicId,base,p=0,scope=cacheScope,deadline=null) {
         url=cssImage(style);
         const w=/\bwidth\s*:\s*(\d+)px/i.exec(style||''); const h=/\bheight\s*:\s*(\d+)px/i.exec(style||'');
         const pos=/(?:background-position\s*:|\))\s*(-?\d+)(?:px)?\s+(-?\d+)(?:px)?/i.exec(style||'');
-        if(url && w && h && pos) { const x=-Number(pos[1]),y=-Number(pos[2]); if(x<0 || y<0 || !Number(w[1]) || !Number(h[1])) fail('invalidData','缩略图裁切无效'); crop={x,y,width:Number(w[1]),height:Number(h[1])}; }
+        // Subtract from zero so CSS 0 never becomes JS -0 (a double in the host bridge).
+        if(url && w && h && pos) { const x=0-Number(pos[1]),y=0-Number(pos[2]); if(x<0 || y<0 || !Number(w[1]) || !Number(h[1])) fail('invalidData','缩略图裁切无效'); crop={x,y,width:Number(w[1]),height:Number(h[1])}; }
       }
       if(!url) fail('invalidData','缩略图地址缺失'); https(url);
       entries.push({...page,image:{url,headers:{Referer:base+'/'},...(crop?{crop}:{})}});
     }
+    if(!entries.length) fail('invalidData','未找到画廊预览，请刷新或检查站点布局');
     const links=[];
     for(const a of await select(html,'.ptt a, .ptb a')) {
       const u=siteUrl(a.attributes.href,base); validateReadUrl(u,base,'/g/'+comicId+'/',{},['p']);
