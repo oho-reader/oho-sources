@@ -70,10 +70,11 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
     {kind: "author", group: "作者", name: "Author", searchQuery: "artist:Author"},
     {kind: "genre", group: "题材", name: "Adventure", searchQuery: "genre:Adventure"},
     {kind: "format", group: "文件类型", name: "zip"}, // 仅展示
+    {kind: "info", group: "更新", name: "2026-10-31"}, // 仅展示；与其他分组使用同一标签渲染
+    {kind: "info", group: "浏览", name: "1.2万"},
+    {kind: "info", group: "点赞", name: "123"},
   ],
   description: "...", status: "ongoing", // 可选；status 为站点状态文本
-  updatedAt: "2026-10-31T00:00:00Z", // 可选；ISO 日期时间，必须含时区
-  viewCount: 123, likeCount: "1.2万", // 可选；非负整数或站点非空展示文本；仅展示，不提供点赞动作
   related: [{id: "43", title: "Related", coverUrl: "https://example.org/43.jpg"}], // 详情可选
 }
 // 字段省略：保留已有值。明确 null：清空可选字段。
@@ -243,7 +244,8 @@ async resolveInput({input}) {
 // 不再由 resolveInput 拦截搜索提交。
 ```
 
-详情新增 updatedAt/viewCount/likeCount/related 仅按需加载，不新增持久化缓存。
+更新、浏览、点赞等展示信息由 source 放入 tags，使用对应 group 且不提供 searchQuery；宿主不识别专用统计字段或硬编码文案。
+详情 related 仅按需加载，不新增持久化缓存。
 字段省略保留旧详情值，明确 null 清空；related:null 清空为 []。相关漫画身份属于同一 source。
 
 ## 网络收藏

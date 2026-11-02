@@ -34,6 +34,7 @@ const JM_SETTINGS = [
   { key: "dailyCheckIn", type: "button", label: "手动签到", actionLabel: "签到" },
 ];
 let jmBoot = null;
+let jmStartupPending = true;
 const jmCheckIns = new Map();
 const jmWrites = new Map();
 
@@ -118,9 +119,12 @@ async function jmRefreshDomains() {
 }
 async function jmContext(refreshDomains = true) {
   if (!jmBoot) {
+    // Rebuilding connection state after a setting change is not a new startup.
+    const startup = jmStartupPending;
+    jmStartupPending = false;
     jmBoot = (async () => {
       let domains = await oho.storage.get("domains");
-      if (refreshDomains && await oho.settings.get("refreshDomainsOnStart")) domains = (await jmRefreshDomains()).domains;
+      if (startup && refreshDomains && await oho.settings.get("refreshDomainsOnStart")) domains = (await jmRefreshDomains()).domains;
       if (!Array.isArray(domains) || !domains.length) domains = JM_FALLBACK;
       const index = Number(await oho.settings.get("apiDomain")) - 1;
       const base = jmOrigin(domains[index] || domains[0]);
@@ -137,10 +141,24 @@ async function jmRaw(path, body, timeoutMs = 8000) {
   const time = Math.floor(Date.now() / 1000);
   const headers = { ...jmHeaders(), Authorization: "Bearer", token: await jmMd5(time + "18comicAPPContent"), tokenparam: time + ",2.0.16" };
   if (body !== undefined) headers["Content-Type"] = "application/x-www-form-urlencoded";
-  const response = await oho.http.request({ url: context.base + path, method: body === undefined ? "GET" : "POST", headers, ...(body === undefined ? {} : { body }), responseType: "json", timeoutMs });
-  if (response.status === 401) throw jmError("loginRequired", "JM 登录已失效，请重新登录");
-  if (response.status !== 200) throw jmError("requestFailed", "JM 请求失败：HTTP " + response.status);
-  const envelope = jmObject(response.body);
+  const response = await oho.http.request({ url: context.base + path, method: body === undefined ? "GET" : "POST", headers, ...(body === undefined ? {} : { body }), responseType: "text", timeoutMs });
+  let payload = response.body;
+  if (typeof payload === "string") {
+    try { payload = JSON.parse(payload); } catch (_) { payload = null; }
+  }
+  const message = payload && typeof payload === "object" && !Array.isArray(payload)
+    ? [payload.errorMsg, payload.msg].find(value => typeof value === "string" && value.trim()) : null;
+  if (response.status === 401) {
+    if (path === "/login") throw jmError("requestFailed", message || "JM 登录失败：HTTP 401");
+    if (message === "請先登入會員" || message === "请先登录会员") {
+      const loggedIn = !!(await oho.storage.get("uid"));
+      throw jmError("loginRequired", loggedIn ? "JM 登录已失效，请重新登录" : "请先在 JM 源设置中登录");
+    }
+    throw jmError("requestFailed", message || "JM 请求被拒绝：HTTP 401");
+  }
+  if (response.status !== 200) throw jmError("requestFailed", message || "JM 请求失败：HTTP " + response.status);
+  if (payload === null) throw jmError("requestFailed", "JM 返回了非 JSON 响应");
+  const envelope = jmObject(payload);
   if (envelope.code !== undefined && Number(envelope.code) !== 200) {
     const error = jmError("requestFailed", String(envelope.errorMsg || envelope.msg || "JM 拒绝了请求"));
     error.jmRejected = true;
@@ -183,9 +201,10 @@ async function jmRefreshImages() {
   (await jmContext()).image = image;
   return image;
 }
-async function jmImageHost() {
+async function jmImageHost(refresh = false) {
   const context = await jmContext();
-  if (!context.imageReady) {
+  // Metadata uses the cached/built-in host. Only image transport needs discovery.
+  if (refresh && !context.imageReady) {
     // Failure leaves the built-in/last working image host usable.
     if (!context.imageTask) context.imageTask = jmRefreshImages().catch(() => context.image).finally(() => { context.imageReady = true; });
     await context.imageTask;
@@ -320,11 +339,11 @@ defineSource({
   async onAction({ key, values = {} }) {
     if (key === "login") {
       const { username, password } = values;
-      if (!username || !password) throw jmError("loginRequired", "请先填写用户名和密码");
+      if (!username || !password) throw jmError("invalidData", "请先填写用户名和密码");
       await oho.cookies.clear();
       await oho.storage.remove("uid");
       const data = jmWriteResult(await jmRaw("/login", "username=" + encodeURIComponent(username) + "&password=" + encodeURIComponent(password)));
-      if (!data.uid) throw jmError("loginRequired", "JM 未确认登录成功");
+      if (!data.uid) throw jmError("requestFailed", "JM 未确认登录成功");
       const uid = jmId(data.uid);
       await oho.storage.set("uid", uid);
       return { message: "登录成功" };
@@ -343,11 +362,10 @@ defineSource({
     throw jmError("unsupported", "未知操作");
   },
   async onSettingChanged({ key }) {
-    if (key === "apiDomain" || key === "refreshDomainsOnStart") jmBoot = null;
     if (key === "imageStream" || key === "apiDomain") {
+      // Settings only invalidate local state; resolve the new host on content use.
       await oho.storage.remove("imageHost");
       jmBoot = null;
-      await jmRefreshImages();
     }
     if (key === "username" || key === "password") {
       await oho.cookies.clear();
@@ -375,7 +393,8 @@ defineSource({
     ];
     const keywords = (title, words) => ({ title, items: words.map(word => ({ title: word, target: { kind: "search", query: word } })) });
     return [
-      { title: "推荐与排行", items: [{ title: "每周必看", target: { kind: "weekly" } }, ...JM_SORTS.filter(e => ["mv", "mv_m", "mv_w", "mv_t"].includes(e.value)).map(e => ({ title: e.label, target: { kind: "ranking", sort: e.value } }))] },
+      { title: "推荐", items: [{ title: "每周必看", target: { kind: "weekly" } }] },
+      { title: "排行", items: JM_SORTS.filter(e => ["mv", "mv_m", "mv_w", "mv_t"].includes(e.value)).map(e => ({ title: e.label, target: { kind: "ranking", sort: e.value } })) },
       { title: "成人 A 漫", items: categories.map(([title, id]) => ({ title, target: { kind: "category", id } })) },
       keywords("主题 A 漫", ["無修正", "劇情向", "青年漫", "校服", "純愛", "人妻", "教師", "百合", "Yaoi", "性轉", "NTR", "女裝", "癡女", "全彩", "女性向", "完結", "禁漫漢化組"]),
       keywords("角色扮演", ["御姐", "熟女", "巨乳", "貧乳", "女性支配", "教師", "女僕", "護士", "泳裝", "眼鏡", "連褲襪", "其他制服", "兔女郎"]),
@@ -420,15 +439,16 @@ defineSource({
     const id = jmId(comicId);
     const host = await jmImageHost();
     const data = await jmAlbum(id);
-    const result = {
+    const timestamp = Number(data.addtime);
+    const updated = Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp * 1000).toISOString().slice(0, 10) : null;
+    const infoTags = [["更新", updated], ["浏览", jmDisplayCount(data.total_views)], ["点赞", jmDisplayCount(data.likes)]]
+      .filter(([, value]) => value !== null)
+      .map(([group, value]) => ({ kind: "info", group, name: String(value) }));
+    return {
       id, title: String(data.name || "JM" + id), coverUrl: jmCover(host, id), description: String(data.description || ""),
-      tags: [...jmTags(data.author, "作者", "author"), ...jmTags(data.tags, "标签", "genre"), ...jmTags(data.works, "作品", "work"), ...jmTags(data.actors, "角色", "character")],
-      viewCount: jmDisplayCount(data.total_views), likeCount: jmDisplayCount(data.likes),
+      tags: [...jmTags(data.author, "作者", "author"), ...jmTags(data.tags, "标签", "genre"), ...jmTags(data.works, "作品", "work"), ...jmTags(data.actors, "角色", "character"), ...infoTags],
       related: jmArray(data.related_list || []).map(e => jmComic(e, host)),
     };
-    const timestamp = Number(data.addtime);
-    result.updatedAt = Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp * 1000).toISOString() : null;
-    return result;
   },
   async getChapters({ comicId, cursor }) {
     const id = jmId(comicId);
@@ -451,7 +471,7 @@ defineSource({
   async resolveImage({ comicId, chapterId, page }) {
     jmId(comicId); const id = jmId(chapterId);
     if (!page || typeof page.filename !== "string" || !/^[a-zA-Z0-9_.-]+$/.test(page.filename)) throw jmError("invalidData", "无效页面");
-    const host = await jmImageHost();
+    const host = await jmImageHost(true);
     const result = { url: host + "/media/photos/" + id + "/" + encodeURIComponent(page.filename), headers: jmHeaders(true) };
     const episode = Number(id);
     if (episode < 220980 || /\.gif$/i.test(page.filename)) return result;
@@ -464,7 +484,11 @@ defineSource({
     result.transform = { strips };
     return result;
   },
-  async resolveCover({ url }) { return { url, headers: jmHeaders(true) }; },
+  async resolveCover({ url }) {
+    const match = /^https:\/\/[^/]+(\/media\/(?:albums|users)\/[a-zA-Z0-9_.-]+)$/.exec(url);
+    const resolved = match ? (await jmImageHost(true)) + match[1] : url;
+    return { url: resolved, headers: jmHeaders(true) };
+  },
   async transformImage({ bytes, context }) {
     const strips = context && context.strips;
     if (!Number.isInteger(strips) || strips < 2 || strips > 20) throw jmError("invalidData", "无效的图片重排参数");

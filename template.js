@@ -131,7 +131,12 @@ defineSource({
   async getComic({ comicId }) {
     requireComic(comicId);
     return { ...comic, description: "Replace the demo data with website parsing.", status: "ongoing",
-      updatedAt: "2026-10-31T00:00:00Z", viewCount: 0, likeCount: 0, related: [],
+      tags: [...comic.tags,
+        {kind: "info", group: "更新", name: "2026-10-31"},
+        {kind: "info", group: "浏览", name: "0"},
+        {kind: "info", group: "点赞", name: "0"},
+      ], // No searchQuery: display-only tags, rendered like every other group.
+      related: [],
     };
   },
 

@@ -93,11 +93,16 @@ test('encrypted API authentication, detail metadata and all tag groups', async (
   const { source, requests } = load(() => album({ related_list: [{ id: '42', name: 'Related' }] }));
   const result = await source.getComic({ comicId: 'jm500000' });
   assert.equal(result.id, '500000'); assert.equal(result.title, 'Test');
-  assert.equal(result.viewCount, 100); assert.equal(result.likeCount, 7);
-  assert.equal(result.updatedAt, new Date(1700000000000).toISOString());
-  assert.deepEqual(plain(result.tags.map(t => t.group)), ['作者', '标签', '作品', '角色']);
+  assert.deepEqual(plain(result.tags.map(t => t.group)), ['作者', '标签', '作品', '角色', '更新', '浏览', '点赞']);
+  assert.deepEqual(plain(result.tags.filter(t => t.kind === 'info')), [
+    { kind: 'info', group: '更新', name: '2023-11-14' },
+    { kind: 'info', group: '浏览', name: '100' },
+    { kind: 'info', group: '点赞', name: '7' },
+  ]);
   assert.equal(result.related[0].id, '42');
-  assert.match(result.coverUrl, /^https:\/\/images.test\/media\/albums\/500000_3x4.jpg$/);
+  assert.match(result.coverUrl, /\/media\/albums\/500000_3x4.jpg$/);
+  assert.equal(requests.some(r => new URL(r.url).pathname === '/setting'), false);
+  assert.equal((await source.resolveCover({ url: result.coverUrl })).url, 'https://images.test/media/albums/500000_3x4.jpg');
   assert.match(requests.find(r => r.url.includes('/album')).headers.tokenparam, /^\d+,2\.0\.16$/);
 });
 
@@ -277,8 +282,59 @@ test('daily failures do not claim success or fail an otherwise successful read',
   assert.equal(storage.get('checkInMessage:100'), '签到失败，请手动重试');
 });
 
+test('login rejection preserves the server message instead of claiming an expired session', async () => {
+  for (const body of [{ errorMsg: '用户名或密码错误' }, { errorMsg: '請先登入會員' }, { msg: '登录请求被拒绝' }, {}]) {
+    const h = load(() => ({ statusCode: 401, body }), { storage: logged() });
+    await assert.rejects(
+      () => h.source.onAction({ key: 'login', values: { username: 'fixture', password: 'fixture' } }),
+      error => error.code === 'requestFailed' && error.message === (body.errorMsg || body.msg || 'JM 登录失败：HTTP 401'),
+    );
+    assert.equal(h.requests.length, 1, 'login is never retried');
+    assert.equal(h.storage.has('uid'), false);
+  }
+});
+
+test('HTTP errors remain actionable when the server returns HTML instead of JSON', async () => {
+  const h = load(() => ({ statusCode: 404, body: '<html>Not found</html>' }));
+  await assert.rejects(() => h.source.getHome(), error => error.code === 'requestFailed' && error.message === 'JM 请求失败：HTTP 404');
+});
+
+test('only an explicit membership rejection of a saved session means login expired', async () => {
+  const expired = load(() => ({ statusCode: 401, body: { errorMsg: '請先登入會員' } }), { storage: logged() });
+  await assert.rejects(() => expired.source.getFavoriteFolders(), error => error.code === 'loginRequired' && error.message.includes('登录已失效'));
+  const denied = load(() => ({ statusCode: 401, body: { errorMsg: '请求验证失败' } }), { storage: logged() });
+  await assert.rejects(() => denied.source.getFavoriteFolders(), error => error.code === 'requestFailed' && error.message === '请求验证失败');
+  const anonymous = load(() => ({ statusCode: 401, body: { errorMsg: '請先登入會員' } }));
+  await assert.rejects(() => anonymous.source.getHome(), error => error.code === 'loginRequired' && !error.message.includes('已失效'));
+});
+
+test('home does not wait for optional image discovery; covers resolve the selected stream on demand', async () => {
+  const h = load(url => url.pathname === '/promote' ? [] : {});
+  const request = h.context.oho.http.request;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  h.context.oho.http.request = async value => {
+    if (new URL(value.url).pathname === '/setting') await gate;
+    return request(value);
+  };
+  const pending = h.source.getHome();
+  await new Promise(setImmediate);
+  try {
+    assert.ok(h.requests.some(r => new URL(r.url).pathname === '/promote'), 'slow optional image discovery must not block home');
+    assert.equal(h.requests.filter(r => new URL(r.url).pathname === '/setting').length, 0);
+  } finally {
+    release();
+    await pending;
+  }
+  const cover = await h.source.resolveCover({ url: 'https://old-image.test/media/albums/42_3x4.jpg' });
+  assert.equal(cover.url, 'https://images.test/media/albums/42_3x4.jpg');
+  const avatar = await h.source.resolveCover({ url: 'https://old-image.test/media/users/avatar.jpg' });
+  assert.equal(avatar.url, 'https://images.test/media/users/avatar.jpg');
+  assert.equal(h.requests.filter(r => new URL(r.url).pathname === '/setting').length, 1);
+});
+
 test('login validates uid; expired login is not automatically replayed', async () => {
-  const { source, requests } = load(url => url.pathname === '/login' ? { uid: 100 } : { statusCode: 401 });
+  const { source, requests } = load(url => url.pathname === '/login' ? { uid: 100 } : { statusCode: 401, body: { errorMsg: '請先登入會員' } });
   assert.equal((await source.onAction({ key: 'login', values: { username: 'A&B', password: 'secret' } })).message, '登录成功');
   assert.ok(requests[0].body.includes('username=A%26B'));
   await rejectsCode(() => source.getFavoriteStates({ comicIds: ['42'] }), 'loginRequired');
@@ -395,7 +451,9 @@ test('batch membership is at most four concurrent requests and drains after fail
 test('display counts retain website text instead of silently losing formatted numbers', async () => {
   const { source } = load(() => album({ total_views: '1.2万', likes: '1,234' }));
   const result = await source.getComic({ comicId: '500000' });
-  assert.equal(result.viewCount, '1.2万'); assert.equal(result.likeCount, '1,234');
+  assert.equal(result.tags.find(t => t.group === '浏览').name, '1.2万');
+  assert.equal(result.tags.find(t => t.group === '点赞').name, '1,234');
+  assert.ok(result.tags.filter(t => t.kind === 'info').every(t => t.searchQuery === undefined));
 });
 
 test('daily message-only API rejects unknown failures and accepts documented success shapes', async () => {
