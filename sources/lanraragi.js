@@ -2,7 +2,7 @@
 {
   "id": "lanraragi",
   "name": "LANraragi",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "apiVersion": 1,
   "description": "连接自建 LANraragi，支持 Tankoubon、文件内 TOC 章节及按文件分组阅读和下载。"
 }
@@ -149,7 +149,9 @@ function toComic(item, config) {
     });
   }
   if (Number.isInteger(item.pagecount) && item.pagecount > 0) tags.push({ kind: "pages", group: "页数", name: String(item.pagecount) });
-  if (typeof item.extension === "string" && item.extension.trim()) tags.push({ kind: "format", group: "文件类型", name: item.extension.trim() });
+  else if (isTank(item.arcid)) tags.push({ kind: "pages", group: "页数", name: "未知" });
+  const extension = isTank(item.arcid) ? "tank" : item.extension;
+  if (typeof extension === "string" && extension.trim()) tags.push({ kind: "format", group: "文件类型", name: extension.trim() });
   const dateTag = rawTags.map(value => value.trim()).find(value => /^date_added:\d+$/.test(value));
   const added = dateTag ? new Date(Number(dateTag.slice(11)) * 1000) : null;
   const description = typeof item.summary === "string" ? item.summary.trim() : "";
@@ -279,10 +281,18 @@ async function metadata(config, comicId) {
   if (!isTank(comicId)) return toComic(await archiveMetadata(config, comicId), config);
   const tank = await tankMetadata(config, comicId, true);
   const archives = tankArchives(tank);
-  const tags = await request(config, "tankoubons/" + comicId + "/tags");
-  if (typeof tags.tags !== "string") fail("invalidData", "Tankoubon 标签格式错误。");
+  // /full contains the Tank's own tags and member metadata; there is no
+  // separate Tankoubon /tags endpoint. Preserve member order and exact case.
+  const tags = new Set();
+  for (const meta of [tank, ...archives]) {
+    if (typeof meta.tags !== "string") continue;
+    for (const value of meta.tags.split(",")) {
+      const tag = value.trim();
+      if (tag) tags.add(tag);
+    }
+  }
   return toComic({
-    arcid: tank.id, title: tank.name, summary: tank.summary, tags: tags.tags,
+    arcid: tank.id, title: tank.name, summary: tank.summary, tags: [...tags].join(","),
     pagecount: archives.reduce((total, meta) => total + (Number.isSafeInteger(meta.pagecount) && meta.pagecount > 0 ? meta.pagecount : 0), 0),
   }, config);
 }
@@ -437,13 +447,15 @@ defineSource({
     const archives = tank
       ? tankArchives(await tankMetadata(config, comicId, true))
       : [await archiveMetadata(config, comicId)];
+    const members = archives.map(meta => ({ meta, sections: archiveSections(meta) }));
+    const grouped = tank && members.some(member => member.sections.length > 1);
     const items = [];
-    for (const meta of archives) {
-      for (const section of archiveSections(meta)) {
+    for (const { meta, sections } of members) {
+      for (const section of sections) {
         items.push({
           id: tank ? meta.arcid + ":" + section.id : section.id,
           title: section.title, order: items.length + 1,
-          ...(tank ? { group: { id: meta.arcid, title: typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : meta.arcid } } : {}),
+          ...(grouped ? { group: { id: meta.arcid, title: typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : meta.arcid } } : {}),
         });
       }
     }

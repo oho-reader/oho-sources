@@ -67,7 +67,7 @@ const library = { kind: 'library' };
 test('valid manifest, one registration, no top-level I/O, required hooks', () => {
   const manifest = JSON.parse(code.match(/\/\* @oho-source\s*([\s\S]*?)\*\//)[1]);
   assert.equal(manifest.id, 'lanraragi');
-  assert.equal(manifest.version, '0.2.0');
+  assert.equal(manifest.version, '0.1.0');
   assert.equal(manifest.apiVersion, 1);
   const { source } = load();
   for (const name of ['getComic', 'getChapters', 'getChapter', 'resolveImage']) assert.equal(typeof source[name], 'function');
@@ -464,8 +464,11 @@ test('archive TOC sorts starts, fills the leading gap and slices exact file-loca
 test('Tankoubon search, detail, unified tags and cover use Tankoubon identity', async () => {
   const { source, requests } = load({}, url => {
     if (url.pathname.endsWith('/search')) return { data: [{ ...archive(), arcid: TANK, title: '合集' }], recordsFiltered: 1 };
-    if (url.pathname.endsWith('/full')) return { result: { id: TANK, name: '合集', summary: '合集简介', archives: [ID, ID2], full_data: [archive(), archive(ID2)] } };
-    if (url.pathname.endsWith('/tags')) return { tags: 'artist:Jane Doe, language:汉语' };
+    if (url.pathname.endsWith('/full')) return { result: {
+      id: TANK, name: '合集', summary: '合集简介', tags: 'artist:Jane Doe', archives: [ID, ID2],
+      full_data: [archive(), { ...archive(ID2), tags: 'artist:Jane Doe, group:Jane Doe, artist:jane doe' }],
+    } };
+    if (url.pathname.endsWith('/tags')) return { status: 404, body: {} };
     assert.fail('unexpected request: ' + url.pathname);
   });
   const listed = (await source.search({ query: '', page: 1 })).items[0];
@@ -476,6 +479,17 @@ test('Tankoubon search, detail, unified tags and cover use Tankoubon identity', 
   assert.equal(detail.description, '合集简介');
   assert.equal(detail.tags.find(t => t.kind === 'pages').name, '6');
   assert.equal(detail.tags.find(t => t.kind === 'author').name, 'Jane Doe');
+  assert.deepEqual(json(detail.tags.filter(t => t.searchQuery).map(t => t.searchQuery)), [
+    '"artist:Jane Doe"', '"language:汉语"', '"comedy"', '"group:Jane Doe"', '"artist:jane doe"',
+  ]);
+  assert.equal(detail.tags.find(t => t.kind === 'format').name, 'tank');
+  assert.equal(listed.tags.find(t => t.kind === 'format').name, 'tank');
+  assert.equal(requests.some(r => new URL(r.url).pathname.endsWith('/tags')), false);
+  const directory = await source.getChapters({ comicId: TANK });
+  assert.deepEqual(json(directory.items.map(c => [c.id, c.title, c.group ?? null])), [
+    [ID + ':main', archive().title, null],
+    [ID2 + ':main', archive(ID2).title, null],
+  ]);
   assert.equal((await source.resolveCover({ url: detail.coverUrl })).url, listed.coverUrl);
   assert.equal(new URL(requests.find(r => r.url.includes('/full')).url).searchParams.get('page'), '-1');
 });
