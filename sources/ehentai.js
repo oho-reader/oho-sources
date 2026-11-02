@@ -159,6 +159,8 @@ async function parseComic(html,id,detail=false) {
   if(detail) cover=cssImage((await first(html,'#gd1 div'))?.attributes.style)||cover;
   if(cover && !cover.startsWith('data:')) https(cover); else cover=undefined;
   const result={id,title:title||fallback,readingMode:'gallery',tags:await tags(html)};
+  const languages=result.tags.filter(t=>t.group==='language' && !['translated','rewrite'].includes(t.name));
+  result.badge=languages.length?{text:languages.map(t=>t.name).join(' / '),tagGroup:'language'}:null;
   if(cover) result.coverUrl=cover;
   const subtitle=await text(html,detail?'#gj':'.glsubtitle'); if(subtitle) result.subtitle=subtitle;
   const stars=await rating(html); if(stars) result.rating=stars;

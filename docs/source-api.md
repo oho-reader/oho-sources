@@ -60,7 +60,9 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 // Comic：列表为摘要；详情也使用同一结构。
 {
   id: "42", title: "Title", // 必需且非空；漫画身份为 (sourceId, id)
-  subtitle: "Original title", // 可选；副标题，不替代 title
+  subtitle: "Original title", // 可选；副标题，不替代 title；可由 source 填作者等信息
+  footer: "174 likes", // 可选；列表底部纯文本，文案由 source 决定；不解释 HTML
+  badge: {text: "English", tagGroup: "language"}, // 可选；右下角标识；text 必须非空，tagGroup 可省略
   rating: {value: 4.25, max: 5, count: 123}, // 可选；count 可省略，非负整数
   readingMode: "chapters", // 可选；默认使用 defineSource.readingMode
   coverUrl: "https://example.org/cover.jpg", // 可选；只存 URL，失败用默认封面
@@ -168,7 +170,11 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 
 ## 元数据快照与 EHTag 翻译
 
-- subtitle、rating、readingMode 与 tags 属于 Comic 快照：列表、详情及本地收藏/历史/稍后阅读沿用。rating.value/max 为有限数值，max>0、0<=value<=max，count 若有为非负整数；不从星图猜测评价人数。省略字段保留已有值，null 清空可选元数据；详情更新同样遵守此规则。
+- subtitle、footer、badge、rating、readingMode 与 tags 属于 Comic 快照：列表、详情及本地收藏/历史/稍后阅读沿用。rating.value/max 为有限数值，max>0、0<=value<=max，count 若有为非负整数；不从星图猜测评价人数。省略字段保留已有值，null 清空可选元数据；详情更新同样遵守此规则。
+- 纵向漫画行统一为封面及收藏/阅读进度角标、标题、副标题、标签、星级、底部文本与右下角标识。副标题只使用 subtitle，不自动从作者标签补齐；标签保留 source 顺序，按剩余空间显示一至两行。标题固定 14px、1.2 行高，列表标签固定 11px，仍遵循系统文字缩放；一行标签仍放不下时条目增高。缺失分区隐藏，不额外请求详情补齐。
+- 搜索、分类和探索列表中，提供 rating 即启用五颗星，按 value/max×5 连续填充（可显示部分星），无 rating 时隐藏；不显示数值或评价人数。星级位于标签下方、footer 上方。详情和横向推荐不改变评分样式，收藏/历史/本地/稍后阅读/下载任务不显示星级。
+- Source 浏览列表使用 footer 及 badge；badge 为 `{text,tagGroup?}`，text 和非 null 的 tagGroup 都须为非空字符串。不提供 badge 时右下角隐藏，不自动显示源名。显示 badge 时仅从该列表标签区隐藏 group 等于 tagGroup 的标签，完整 tags、详情及搜索能力不变。应用不从语言等标签自动推导 badge。例如 EH 用语言作 badge，详情仍保留语言标签。
+- 收藏底部改为收藏日期与来源标识，历史/本地/稍后阅读只显示来源标识，下载任务为任务状态与来源标识；这些页面覆盖 source badge，不使用其标签去重规则。footer、badge 可省略/null，省略保留快照、null 清空；仅为展示信息，不提供点赞等动作。
 - 兼容源声明 `tagSystem:'ehtag'`，每条兼容标签另附 `translation:{namespace:'female',name:'big breasts'}`。这是**原始英文数据身份**，与展示用 kind/group/name 独立；缺失身份或未命中时显示原文。不要将分类、上传者、页数随便归为 female，不要中文化 namespace/name。分类只有与词典 reclass 词条身份完全匹配时才能声明 translation。
 - 翻译只改变宿主展示，不改 tag 原文、searchQuery、分组身份或持久快照；searchQuery 仍由源提供站点 namespace+quoted tag 完整语法。namespace 一致且每项都有身份时，宿主才可翻译 group 行名。源不下载词典。
 - 宿主管理 EhTagTranslation/Database 离线纯文本译名。主要许可为 CC BY-NC-SA 3.0 中国大陆，部分词条另有来源许可；须保留数据库/贡献者署名、原许可链接与修改说明，不能声称数据库为 Oho 所有，不得将其用于未获许可的商业用途。来源：https://github.com/EhTagTranslation/Database ，许可：https://github.com/EhTagTranslation/Database/blob/master/LICENSE.md 。不包含释义图片或链接，不执行词典 HTML。

@@ -39,8 +39,14 @@ const settings = [
 const comic = {
   id: "demo", // Stable source-local ID, never a list index.
   title: "Demo comic",
-  subtitle: "Original demo title", // Optional; retained in library/history snapshots.
-  rating: { value: 4.5, max: 5 }, // Optional; count only with real site data.
+  subtitle: "Original demo title", // Optional; may contain author text; no automatic author fallback.
+  footer: "174 likes", // Optional plain text for source lists; library pages replace it.
+  // Optional corner label: badge:{text:'English',tagGroup:'language'}.
+  // tagGroup hides matching tags ONLY while this badge is shown in a list.
+  // Omit/null hides the source-list badge; library pages show the source name.
+  // subtitle/footer/badge/rating/tags are retained in snapshots; null clears, omission preserves.
+  rating: { value: 4.5, max: 5 }, // Enables five stars in source lists: value/max*5, including partial stars.
+  // Omit/null rating to hide stars. List rows don't show numbers or rating counts.
   coverUrl: "https://example.org/cover.jpg", // null clears the saved URL.
   tags: [
     // group is a source-defined display label, independent of semantic kind.

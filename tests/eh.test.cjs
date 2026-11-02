@@ -113,7 +113,11 @@ test('strict direct input and canonical IDs, no pure gid guessing',async()=>{
 });
 for(const layout of ['gltc','glte','gltm','gl1t'])test('list HTML layout '+layout,async()=>{
   const {source,selectors}=load(()=>list(layout,EX));const page=await source.search({query:'test',cursor:null});
-  assert.equal(page.items.length,1);const c=page.items[0];assert.equal(c.id,ID);assert.equal(c.title,'List title');assert.equal(c.coverUrl,'https://ehgt.org/cover.jpg');assert.equal(c.rating.value,3.5);assert.equal(c.tags[0].translation.namespace,'female');assert.equal(page.nextCursor,null);assert.equal(page.totalPages,undefined);assert.ok(selectors.includes('table.itg > tbody > tr, div.gl1t'));
+  assert.equal(page.items.length,1);const c=page.items[0];assert.equal(c.id,ID);assert.equal(c.title,'List title');assert.equal(c.coverUrl,'https://ehgt.org/cover.jpg');assert.equal(c.rating.value,3.5);assert.equal(c.tags[0].translation.namespace,'female');assert.equal(c.badge,null);assert.equal(page.nextCursor,null);assert.equal(page.totalPages,undefined);assert.ok(selectors.includes('table.itg > tbody > tr, div.gl1t'));
+  const language=load(()=>list(layout,EX).replace('big breasts</div>','big breasts</div><div title="language:chinese">chinese</div>'));
+  const item=(await language.source.search({query:'test',cursor:null})).items[0];
+  assert.deepEqual(plain(item.badge),{text:'chinese',tagGroup:'language'});
+  assert.equal(item.tags.find(t=>t.group==='language').name,'chinese');
 });
 test('category bitmap selects exact site exclusion bits, empty distinct from default',async()=>{
   const {source,requests}=load(()=>list());
@@ -153,6 +157,8 @@ test('rank uses real pagination, no fake max200; EX context stays canonical',asy
 test('detail metadata raw tags namespace identities and unknown timezone retained',async()=>{
   const {source}=load();const d=await source.getComic({comicId:ID});assert.equal(d.title,'English title');assert.equal(d.subtitle,'日本語副題');assert.deepEqual(plain(d.rating),{value:4.25,max:5,count:17});assert.equal(d.readingMode,'gallery');
   assert.deepEqual(plain(d.tags[0]),{kind:'genre',group:'female',name:'big breasts',searchQuery:'female:"big breasts$"',translation:{namespace:'female',name:'big breasts'}});
+  assert.deepEqual(plain(d.badge),{text:'english',tagGroup:'language'});
+  assert.equal(d.tags.find(t=>t.group==='language').searchQuery,'language:"english$"');
   assert.equal(d.tags.find(t=>t.group==='上传者').translation,undefined);assert.equal(d.tags.find(t=>t.group==='分类').translation,undefined);assert.match(d.description,/240 pages/);assert.match(d.description,/2026-01-02 12:34/);assert.equal(d.updatedAt,undefined);
 });
 test('title cannot be empty, no fabricated page count',async()=>{
