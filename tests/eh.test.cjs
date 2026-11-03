@@ -150,7 +150,8 @@ test('search cursor binds query filters domain; rejects arbitrary endpoint/cross
 test('latest popular watched consume dnext and cursor target binding',async()=>{
   for(const kind of ['latest','popular','watched']){
     const path=kind==='latest'?'/':'/'+kind;const next=EH+path+'?f_search=&f_cats=0&next=2';
-    const {source}=load(()=>list('gl1t',EH,next));const p=await source.getList({target:{kind}});assert.ok(p.nextCursor);
+    const jar=new Map([[EH,Object.entries(creds()).map(([name,value])=>({name,value}))]]);
+    const {source}=load(()=>list('gl1t',EH,next),{jar});const p=await source.getList({target:{kind}});assert.ok(p.nextCursor);
     await err(source.getList({target:{kind:kind==='latest'?'popular':'latest'},cursor:p.nextCursor}),'invalidData');
   }
 });

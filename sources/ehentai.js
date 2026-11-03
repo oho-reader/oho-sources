@@ -443,7 +443,12 @@ defineSource({
   },
   async getList({target,filters:values={},cursor=null}) {
     const s=await session(); let base=s.base,path='/',params=searchParams('',values),rank=false;
-    if(target.kind==='popular') path='/popular'; else if(target.kind==='watched') path='/watched';
+    if(target.kind==='popular') path='/popular';
+    else if(target.kind==='watched') {
+      const cookies=await oho.cookies.get(base+'/');
+      if(!cookies.some(c=>c.name==='ipb_member_id' && /^[1-9]\d*$/.test(c.value)) || !cookies.some(c=>c.name==='ipb_pass_hash' && c.value)) fail('loginRequired','请先登录 EH 账号后查看关注');
+      path='/watched';
+    }
     else if(target.kind==='ranking') { if(!['15','13','12','11'].includes(target.period)) fail('invalidData','未知排行'); base=EH; path='/toplist.php'; params={tl:target.period}; rank=true; }
     else if(target.kind!=='latest') fail('unsupported','未知列表');
     return listing({base,path,params,context:JSON.stringify(['list',s.base,base,target,params,values]),cursor,rank,rankFilters:values});
