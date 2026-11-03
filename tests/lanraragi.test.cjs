@@ -180,6 +180,8 @@ test('metadata, quoted exact tag searches, cover authentication and unchanged ch
   assert.equal(comic.title, '测试漫画');
   assert.equal(comic.description, '简介');
   assert.equal(comic.tags.length, 5);
+  assert.equal(comic.footer, '3P | cbz');
+  assert.deepEqual(json(comic.listHiddenTagGroups), ['页数', '文件类型']);
   assert.equal(comic.addedAt, '1970-01-01T00:02:03.000Z');
   assert.deepEqual(json(comic.tags.slice(3)), [{ kind: 'pages', group: '页数', name: '3' }, { kind: 'format', group: '文件类型', name: 'cbz' }]);
   assert.equal(comic.tags[0].kind, 'author');

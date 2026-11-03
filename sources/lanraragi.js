@@ -152,6 +152,9 @@ function toComic(item, config) {
   else if (isTank(item.arcid)) tags.push({ kind: "pages", group: "页数", name: "未知" });
   const extension = isTank(item.arcid) ? "tank" : item.extension;
   if (typeof extension === "string" && extension.trim()) tags.push({ kind: "format", group: "文件类型", name: extension.trim() });
+  const listInfo = [];
+  if (Number.isInteger(item.pagecount) && item.pagecount > 0) listInfo.push(item.pagecount + "P");
+  if (typeof extension === "string" && extension.trim()) listInfo.push(extension.trim());
   const dateTag = rawTags.map(value => value.trim()).find(value => /^date_added:\d+$/.test(value));
   const added = dateTag ? new Date(Number(dateTag.slice(11)) * 1000) : null;
   const description = typeof item.summary === "string" ? item.summary.trim() : "";
@@ -161,6 +164,8 @@ function toComic(item, config) {
       || (typeof item.filename === "string" && item.filename.trim()) || item.arcid,
     coverUrl: config.base + "/api/" + (isTank(item.arcid) ? "tankoubons/" : "archives/") + item.arcid + "/thumbnail",
     tags, description: description || null,
+    listHiddenTagGroups: ["页数", "文件类型"],
+    footer: listInfo.join(" | ") || null,
     ...(added && Number.isFinite(added.getTime()) ? { addedAt: added.toISOString() } : {}),
   };
 }

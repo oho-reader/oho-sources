@@ -158,12 +158,14 @@ async function parseComic(html,id,detail=false) {
   const image=await first(html,'img'); let cover=image?.attributes['data-src']||image?.attributes.src;
   if(detail) cover=cssImage((await first(html,'#gd1 div'))?.attributes.style)||cover;
   if(cover && !cover.startsWith('data:')) https(cover); else cover=undefined;
-  const result={id,title:title||fallback,readingMode:'gallery',tags:await tags(html)};
+  const result={id,title:title||fallback,readingMode:'gallery',listSubtitleTagGroup:'artist',tags:await tags(html)};
   const languages=result.tags.filter(t=>t.group==='language' && !['translated','rewrite'].includes(t.name));
   result.badge=languages.length?{text:languages.map(t=>t.name).join(' / '),tagGroup:'language'}:null;
   if(cover) result.coverUrl=cover;
-  const subtitle=detail?await text(html,'#gj'):result.tags.filter(t=>t.group==='artist').map(t=>t.name).join('、');
-  result.subtitle=subtitle && (!detail || subtitle!==result.title)?subtitle:null;
+  if(detail) {
+    const subtitle=await text(html,'#gj');
+    result.subtitle=subtitle && subtitle!==result.title?subtitle:null;
+  }
   if(!detail) result.footer=await text(html,'[id^="posted_"]')||await text(html,'[id^="postedpop_"]')||null;
   const stars=await rating(html); if(stars) result.rating=stars;
   if(detail) {
@@ -205,14 +207,25 @@ function cursorUrl(cursor,context,base,path,params,extras) {
   if(!t || typeof t!=='object' || Array.isArray(t) || t.v!==1 || t.context!==context || typeof t.url!=='string') fail('invalidData','分页 cursor 与当前请求不匹配');
   return validateReadUrl(t.url,base,path,params,extras);
 }
-async function listing({base,path,params,context,cursor,rank=false}) {
+async function matchesRanking(html,comic,values) {
+  if(values.categories!==undefined && values.categories.length!==Object.keys(categories).length) {
+    const label=(await text(html,'.cn, .cs')).replace(/[\s-]/g,'').toLowerCase();
+    if(!values.categories.some(value=>value.toLowerCase()===label)) return false;
+  }
+  if(values.minRating && values.minRating!=='none' && (!comic.rating || comic.rating.value<Number(values.minRating))) return false;
+  if(values.language && values.language!=='none' && !comic.tags.some(t=>t.group==='language' && t.name===values.language)) return false;
+  return true;
+}
+async function listing({base,path,params,context,cursor,rank=false,rankFilters={}}) {
   const extras=rank?['p']:['next','prev','seek'];
   const url=cursorUrl(cursor,context,base,path,params,extras); const html=await request(url);
   const items=[]; const seen=new Set();
   for(const row of await select(html,'table.itg > tbody > tr, div.gl1t')) {
     const a=(await select(row.html,'a')).find(n=>inputId(n.attributes.href));
     if(!a) continue; const id=inputId(a.attributes.href); if(seen.has(id)) continue;
-    items.push(await parseComic(row.html,id)); seen.add(id);
+    seen.add(id);
+    const comic=await parseComic(row.html,id);
+    if(!rank || await matchesRanking(row.html,comic,rankFilters)) items.push(comic);
   }
   let next=(await first(html,'#dnext'))?.attributes.href;
   if(rank && !next) {
@@ -220,7 +233,7 @@ async function listing({base,path,params,context,cursor,rank=false}) {
     next=(await select(html,'.ptt a, .ptb a')).map(n=>n.attributes.href).find(u=>u && Number(query(u).p)===current+1);
   }
   if(next) { siteUrl(next,base); if(https(siteUrl(next,base)).host!==https(base).host) fail('invalidData','分页跨域'); next=nextReadUrl(next,base,path,params,extras); if(next===url) fail('invalidData','分页循环'); }
-  return {items,nextCursor:items.length && next?contextToken(context,next):null};
+  return {items,nextCursor:seen.size && next?contextToken(context,next):null};
 }
 function searchParams(queryText,values={}) {
   let selected=values.categories===undefined?Object.keys(categories):values.categories;
@@ -419,7 +432,7 @@ async function login(web,values={}) {
   }
 }
 defineSource({
-  readingMode:'gallery',tagSystem:'ehtag',pagination:{search:'cursor',getList:'cursor',getFavoriteComics:'cursor'},
+  readingMode:'gallery',tagSystem:'ehtag',filterScope:'source',pagination:{search:'cursor',getList:'cursor',getFavoriteComics:'cursor'},
   settings,searchFilters:filters,listFilters:filters,
   favorites:{folders:true,membership:'single',create:false},
   explore:[{id:'latest',title:'最新',target:{kind:'latest'}},{id:'popular',title:'热门',target:{kind:'popular'}},{id:'watched',title:'关注',target:{kind:'watched'}}],
@@ -433,7 +446,7 @@ defineSource({
     if(target.kind==='popular') path='/popular'; else if(target.kind==='watched') path='/watched';
     else if(target.kind==='ranking') { if(!['15','13','12','11'].includes(target.period)) fail('invalidData','未知排行'); base=EH; path='/toplist.php'; params={tl:target.period}; rank=true; }
     else if(target.kind!=='latest') fail('unsupported','未知列表');
-    return listing({base,path,params,context:JSON.stringify(['list',s.base,base,target,params]),cursor,rank});
+    return listing({base,path,params,context:JSON.stringify(['list',s.base,base,target,params,values]),cursor,rank,rankFilters:values});
   },
   async getCategories() { return [{title:'排行榜',items:[['15','昨日'],['13','本月'],['12','本年'],['11','总榜']].map(([period,title])=>({title,target:{kind:'ranking',period}}))}]; },
   async getComic({comicId}) { const {html}=await detail(comicId); return parseComic(html,comicId,true); },

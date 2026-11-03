@@ -40,6 +40,11 @@ const comic = {
   id: "demo", // Stable source-local ID, never a list index.
   title: "Demo comic",
   subtitle: "Original demo title", // Optional; may contain author text; no automatic author fallback.
+  // Optional listSubtitleTagGroup:'作者': all lists use that group's translated
+  // tag labels joined with '、', hiding the subtitle if no tags match.
+  // Detail still uses subtitle. null restores the default list subtitle.
+  // Optional listHiddenTagGroups:['文件类型']: hide these groups in lists only;
+  // detail retains them. []/null clears, omission preserves the snapshot.
   footer: "174 likes", // Optional plain text for source lists; library pages replace it.
   // Optional corner label: badge:{text:'English',tagGroup:'language'}.
   // tagGroup hides matching tags ONLY while this badge is shown in a list.
@@ -65,6 +70,10 @@ function requireComic(id) {
 
 defineSource({
   settings,
+  // Optional filterScope:'source': search/category/explore share filter choices
+  // by source. Matching keys must use the same value semantics. Default 'page'
+  // retains page/target isolation. Host validates each page's current groups,
+  // persists shared choices and resets affected lists; favorites are unchanged.
   // Default readingMode:'chapters'. This runnable example uses chapter/page mode.
   // Gallery alternative (replace chapter hooks, do not fabricate a chapter):
   // readingMode:'gallery',

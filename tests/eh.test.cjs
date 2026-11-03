@@ -115,9 +115,9 @@ test('strict direct input and canonical IDs, no pure gid guessing',async()=>{
 for(const layout of ['gltc','glte','gltm','gl1t'])test('list HTML layout '+layout,async()=>{
   const {source,selectors}=load(()=>list(layout,EX));const page=await source.search({query:'test',cursor:null});
   assert.equal(page.items.length,1);const c=page.items[0];assert.equal(c.id,ID);assert.equal(c.title,'List title');assert.equal(c.coverUrl,'https://ehgt.org/cover.jpg');assert.equal(c.rating.value,3.5);assert.equal(c.tags[0].translation.namespace,'female');assert.equal(c.badge,null);assert.equal(page.nextCursor,null);assert.equal(page.totalPages,undefined);assert.ok(selectors.includes('table.itg > tbody > tr, div.gl1t'));
-  assert.equal(c.subtitle,'alice、bob');assert.equal(c.footer,'2026-01-02 12:34');
+  assert.equal(c.listSubtitleTagGroup,'artist');assert.equal(c.subtitle,undefined);assert.equal(c.tags.filter(t=>t.group===c.listSubtitleTagGroup).map(t=>t.name).join('、'),'alice、bob');assert.equal(c.footer,'2026-01-02 12:34');
   const missing=load(()=>list(layout).replaceAll(/<div title="artist:[^"]+">[^<]*<\/div>/g,'').replace('<div id="posted_12345">2026-01-02 12:34</div>',''));
-  const absent=(await missing.source.search({query:'test'})).items[0];assert.equal(absent.subtitle,null);assert.equal(absent.footer,null);
+  const absent=(await missing.source.search({query:'test'})).items[0];assert.equal(absent.listSubtitleTagGroup,'artist');assert.equal(absent.tags.some(t=>t.group==='artist'),false);assert.equal(absent.subtitle,undefined);assert.equal(absent.footer,null);
   const language=load(()=>list(layout,EX).replace('big breasts</div>','big breasts</div><div title="language:chinese">chinese</div>'));
   const item=(await language.source.search({query:'test',cursor:null})).items[0];
   assert.deepEqual(plain(item.badge),{text:'chinese',tagGroup:'language'});
@@ -155,8 +155,14 @@ test('latest popular watched consume dnext and cursor target binding',async()=>{
   }
 });
 test('rank uses real pagination, no fake max200; EX context stays canonical',async()=>{
-  const {source,requests}=load(url=>list('gltc',EH)+ (url.searchParams.get('p')?'':`<table class="ptt"><tr><td><a href="${EH}/toplist.php?tl=15&amp;p=1">2</a></td></tr></table>`),{values:{domain:EX}});
+  const {source,requests}=load(url=>list('gltc',EH).replace('<div class="glink">',`<div class="cn">${url.searchParams.get('p')?'Manga':'Cosplay'}</div><div title="language:english">english</div><div class="glink">`)+ (url.searchParams.get('p')?'':`<table class="ptt"><tr><td><a href="${EH}/toplist.php?tl=15&amp;p=1">2</a></td></tr></table>`),{values:{domain:EX}});
   const a=await source.getList({target:{kind:'ranking',period:'15'}});assert.equal(a.items[0].id,ID);assert.ok(a.nextCursor);const b=await source.getList({target:{kind:'ranking',period:'15'},cursor:a.nextCursor});assert.equal(b.nextCursor,null);assert.equal(new URL(requests.at(-1).url).origin,EH);assert.equal(b.totalPages,undefined);
+  const target={kind:'ranking',period:'15'},filters={categories:['Manga']};
+  const first=await source.getList({target,filters});assert.equal(first.items.length,0);assert.ok(first.nextCursor,'filtered empty pages must preserve pagination');
+  const second=await source.getList({target,filters,cursor:first.nextCursor});assert.equal(second.items.length,1);assert.equal(second.nextCursor,null);
+  await err(source.getList({target,filters:{categories:['Cosplay']},cursor:first.nextCursor}),'invalidData');
+  for(const filters of [{categories:[]},{minRating:'4'},{language:'chinese'}])assert.equal((await source.getList({target,filters})).items.length,0);
+  assert.equal((await source.getList({target,filters:{categories:['Cosplay'],minRating:'3',language:'english'}})).items.length,1);
 });
 test('detail metadata raw tags namespace identities and unknown timezone retained',async()=>{
   const {source}=load();const d=await source.getComic({comicId:ID});assert.equal(d.title,'English title');assert.equal(d.subtitle,'日本語副題');assert.deepEqual(plain(d.rating),{value:4.25,max:5,count:17});assert.equal(d.readingMode,'gallery');
