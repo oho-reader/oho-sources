@@ -171,17 +171,17 @@ test('detail metadata raw tags namespace identities and unknown timezone retaine
   assert.deepEqual(plain(d.badge),{text:'english',tagGroup:'language'});
   assert.equal(d.tags.find(t=>t.group==='language').searchQuery,'language:"english$"');
   assert.equal(d.tags.find(t=>t.group==='上传者').translation,undefined);assert.equal(d.tags.find(t=>t.group==='分类').translation,undefined);assert.equal(d.description,null);assert.equal(d.updatedAt,undefined);
-  assert.deepEqual(plain(d.tags.filter(t=>t.kind==='info')),[
-    {kind:'info',group:'时间',name:'2026-01-02 12:34'},
-    {kind:'info',group:'页数',name:'240 pages'},
-    {kind:'info',group:'收藏',name:'19 times'},
+  assert.deepEqual(plain(d.tags.filter(t=>t.kind==='metadata')),[
+    {kind:'metadata',group:'时间',name:'2026-01-02 12:34'},
+    {kind:'metadata',group:'页数',name:'240 pages'},
+    {kind:'metadata',group:'收藏',name:'19 times'},
   ]);
   assert.equal(d.tags.filter(t=>t.group==='language').length,1);
   assert.equal(d.tags.some(t=>['None','Yes'].includes(t.name)),false);
   assert.equal(d.tags.find(t=>t.group==='artist').name,'alice');
   for(const html of [detail().replace('日本語副題','English title'),detail().replace('<h1 id="gj">日本語副題</h1>','')])assert.equal((await load(()=>html).source.getComic({comicId:ID})).subtitle,null);
   const noLanguage=await load(()=>detail().replace('<a title="language:english">english</a>','')).source.getComic({comicId:ID});
-  assert.deepEqual(plain(noLanguage.tags.find(t=>t.group==='language')),{kind:'info',group:'language',name:'English TR'});
+  assert.deepEqual(plain(noLanguage.tags.find(t=>t.group==='language')),{kind:'genre',group:'language',name:'English TR'});
 });
 test('title cannot be empty, no fabricated page count',async()=>{
   await err(load(()=>detail({title:''})).source.getComic({comicId:ID}),'invalidData');

@@ -177,7 +177,7 @@ async function parseComic(html,id,detail=false) {
       const value=await text(row.html,'.gdt2');
       if(!value) continue;
       const group=groups[label]||(label==='language' && !languages.length?'language':null);
-      if(group) result.tags.push({kind:'info',group,name:value});
+      if(group) result.tags.push({kind:group==='language'?'genre':'metadata',group,name:value});
     }
     result.description=null;
   }

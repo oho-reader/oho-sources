@@ -40,6 +40,7 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `getHome` | `{target}` | `{sections: HomeSection[]}` | 否；动态分区首页 |
 | `getListFilters` | `{target}` | dropdown/multiselect Setting[] | 否；有此 hook 时必须有 getList |
 | `getComments` | `{comicId,page}` | CommentPage | 否；只读 |
+| `getCommentReplies` | `{comicId,commentId,page}` | CommentPage | 否；只读回复，必须同时提供 getComments |
 | `resolveInput` | `{input}` | `{comicId}` 或 null | 否；输入建议询问已启用且声明此 hook 的源 |
 | `getCategories` | `{}` | CategoryGroup[] | 否；实现时必须有 getList |
 | `resolveCover` | `{url}` | ImageRequest | 否 |
@@ -71,10 +72,12 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
   tags: [ // 可选；作者也是 tag；不同 source 不合并
     {kind: "author", group: "作者", name: "Author", searchQuery: "artist:Author"},
     {kind: "genre", group: "题材", name: "Adventure", searchQuery: "genre:Adventure"},
-    {kind: "format", group: "文件类型", name: "zip"}, // 仅展示
-    {kind: "info", group: "更新", name: "2026-10-31"}, // 仅展示；与其他分组使用同一标签渲染
-    {kind: "info", group: "浏览", name: "1.2万"},
-    {kind: "info", group: "点赞", name: "123"},
+    {kind: "metadata", group: "文件类型", name: "zip"}, // 详情展示，列表隐藏，不可点击导航
+    {kind: "metadata", group: "更新", name: "2026-10-31"},
+    {kind: "metadata", group: "浏览", name: "1.2万"},
+    {kind: "metadata", group: "点赞", name: "123"},
+    {kind: "category", group: "分类", name: "Adventure",
+      listTarget: {kind: "category", id: "adventure"}}, // 点击进入该源 getList
   ],
   description: "...", status: "ongoing", // 可选；status 为站点状态文本
   related: [{id: "43", title: "Related", coverUrl: "https://example.org/43.jpg"}], // 详情可选
@@ -89,7 +92,11 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 // 结果页搜索框显示此关键词，允许修改，并记录搜索历史。
 // 宿主不从 group/name 拼接查询。不提供 searchQuery（或为 null）的标签仅展示，
 // 不自动按 name 搜索。页数、文件类型等展示信息不应提供 searchQuery。
-// 标签不使用 target；target 仅用于分类目录和探索栏目，交给 getList。
+// listTarget：可选 JSON 对象，原样交给同一源 getList，使用现有分类结果页；不记录搜索历史。
+// searchQuery 与 listTarget 互斥；源须实现对应 search/getList 能力。
+// kind:'metadata' 专用于事实型元信息：沿用详情分组标签样式，所有列表标签区隐藏，
+// 不参与作者副标题或内容标签过滤。禁止提供 searchQuery/listTarget，不能点击导航，保留长按复制。
+// 作者、题材、分类等可检索内容标签不属于 metadata；缺少导航动作本身也不等于 metadata。
 ```
 
 ```js
@@ -225,7 +232,8 @@ async getListFilters({target}) {
 
 async getComments({comicId, page}) {
   return {items: [{id: "comment-1", author: "Reader", content: "Plain text",
-    createdAt: "2026-10-31T00:00:00Z", timeText: "站点原始时间", avatarUrl: "https://example.org/avatar.jpg"}],
+    createdAt: "2026-10-31T00:00:00Z", timeText: "站点原始时间", avatarUrl: "https://example.org/avatar.jpg",
+    replyCount: 2}],
     totalPages: 1};
 }
 // page 从 1 开始，支持任意页直接寻址；totalPages 必填正整数，空页至少1。
@@ -234,6 +242,9 @@ async getComments({comicId, page}) {
 // timeText 为非空纯展示文本，保留无法确定时区的站点日期，不猜测转换。
 // UI 优先格式化 createdAt，否则显示 timeText。
 // source 负责把 HTML 转为文本；宿主不解释 HTML、不加载内嵌资源、不发送评论。
+// replyCount 可选非负整数，省略为0；同时声明 getCommentReplies 时才显示回复入口。
+// getCommentReplies({comicId,commentId,page}) 返回相同 CommentPage，commentId 为父评论 ID。
+// 评论和回复均沿用无限滚动分页；回复页顶部保留原评论。不提供发送、点赞等写入能力。
 
 async resolveInput({input}) {
   // 仅该站点支持时才解释数字；无需联网或提前获取作品详情。
@@ -253,7 +264,7 @@ async resolveInput({input}) {
 // 不再由 resolveInput 拦截搜索提交。
 ```
 
-更新、浏览、点赞等展示信息由 source 放入 tags，使用对应 group 且不提供 searchQuery；宿主不识别专用统计字段或硬编码文案。
+更新、浏览、点赞等展示信息由 source 放入 kind:'metadata' 的 tags，使用对应 group；宿主不识别专用统计字段或硬编码文案。
 详情 related 仅按需加载，不新增持久化缓存。
 字段省略保留旧详情值，明确 null 清空；related:null 清空为 []。相关漫画身份属于同一 source。
 
@@ -310,6 +321,7 @@ async setFavorite({comicId, folderId}) {
 - toggle 超时/网络结果不明后重新读取状态，禁止盲重放。确认达到目标成员状态后才继续；仍 unknown 抛 `outcomeUnknown`。move 结果未知也抛 `outcomeUnknown`，不盲重试、不遍历文件夹查归属。明确的服务端拒绝与结果未知必须区分；空对象或任意消息文本不等于写成功，按 endpoint 确认成功字段。
 - JM 在发送 toggle/move 前持久化不确定标记，按 uid+comicId 隔离。move 未确认会跨 runtime 锁定该册添加/移动，独立取消仍可用，但失败的取消不能擦除原 move 锁。用户在网站核对后，可在源设置输入漫画编号并确认解除锁定；重新进入选择页后再操作。不会自动重放 move 或遍历收藏夹核对。
 - JM 自动签到的尝试日期、完成日期、结果按 uid 隔离，单日自动失败不重复刷，允许人工重试；自动请求使用短 HTTP deadline，不影响已经成功的内容读取，不重放原读写。
+- JM 登录成功后将 username/password/已确认 uid 保存到 secrets，不保存为设置。只读请求收到明确「请先登录会员」的 HTTP401 时，共用一次自动重登并最多重试该读取一次；任意其他401不推断为登录过期。重登核对 uid，不得切换账号。注销或凭据变更清除 Cookie/uid/凭据并使旧重登失效；收藏、文件夹、签到写入及其写前/核对读取不触发自动重登或整段重放。源更新前没有保存重登凭据的会话需先注销并手动登录一次。
 - NetworkFavorites.set 对同一 `(sourceId,comicId)` 的调用跨包装实例串行；只调用 hook 一次，不实现 toggle、全请求重放或自动重试。source 可另做同册串行，不能声称与其他客户端的并发修改绝对原子。
 - 独立取消必须有相应 `remove` capability；不能因为 single 或 setFavorite 存在就把只读容器当成可取消。成功写入另一目标后，同册其他目标的旧 success 回执失效，unknown 回执仍谨慎保留。
 - 成功后 UI 重新读状态；失败/结果未知不得标记已保存，也不应把同一请求自动重试。重新操作必须重新读取最新状态。批量操作逐册执行，可能部分完成。
@@ -427,9 +439,10 @@ defineSource({
   {key:'logout',type:'button',label:'注销',role:'logout'},
   ```
   每个源最多一个 login 入口；有 logout 时必须有 login。`getSettings()` 根据源保存的认证状态更新 `loggedIn`，宿主不得依据用户名、密码或 token 已填写来猜测登录成功，也不把保存的会话状态等同于远端实时验证。
+- login 可选 `registerUrl:'https://example.org/register'`，只允许无内嵌凭据的 HTTP(S) URL。宿主在登录页显示「创建账号」入口，用户点击后复用源的临时 WebView 打开原 URL；不提交登录表单、不调用源 action、不导入注册页返回的 Cookie/凭据、不判定注册或登录成功。它不是普通设置。完成或关闭后回到登录页，输入保留；正常关闭不显示登录取消错误。复用现有前台限制、单窗口互斥和源禁用/卸载取消机制。
 - 未登录仅显示「登录 + 登录图标」；已登录仅显示「注销 + 退出图标」。账户操作位于普通设置之后，登录过期时可先注销再登录。
 - `form` 引用的项目仅在独立登录页面出现，不能重复引用，也不能引用带 role 的项目；支持 textfield、备用登录 button 和说明 text。因此 EH 可将备用 Cookie 字段及 Cookie 登录按钮放入网页登录入口的 form，而非在主设置列表平铺。
-- 登录页面的所有输入初始为空，不读取或保存为设置；提交时通过 `onAction({key,values})` 的 `values` 对象传递本次表单的 textfield 值（包括空字符串，不包括禁用字段）。登录 action 与 form 内备用按钮均可接收同一份临时输入；普通动作的 `values` 为 `{}`。源只在认证成功后保留实际所需的 Cookie／凭据和状态，注销时清除。取消输入不保存；登录失败留在页面显示错误，允许重试；源的动态 `loggedIn:true` 确认后才关闭页面。没有 form 的登录入口直接调用源 action，可用于纯 WebView 登录。普通设置与按钮仍保留原有立即保存行为。
+- 登录页面的所有输入初始为空，不读取或保存为设置；提交时通过 `onAction({key,values})` 的 `values` 对象传递本次表单的 textfield 值（包括空字符串，不包括禁用字段）。登录 action 与 form 内备用按钮均可接收同一份临时输入；普通动作的 `values` 为 `{}`。源只在认证成功后保留实际所需的 Cookie／凭据和状态，注销时清除。取消输入不保存；登录失败留在页面显示错误，允许重试；源的动态 `loggedIn:true` 确认后才关闭页面。没有 form 且没有 registerUrl 的登录入口直接调用源 action，可用于纯 WebView 登录；声明 registerUrl 时仍打开登录页。普通设置与按钮仍保留原有立即保存行为。
 - secret 文本仅显示「已设置 / 未设置」，编辑时不回显旧值，确认空字符串可清除。
 - 设置按钮在正式 runtime 中运行，普通配置读取已保存的设置，登录表单读取 `values`；写入 Cookie、state、secrets 无需额外确认。操作返回的 `message` 用于展示结果。测试连接完全可选，不是设置保存的前置条件。
 - 每次设置保存或按钮操作结束后，宿主使该 source 浏览缓存失效，并重新读取动态设置。返回内容页时重新加载；后续 hook/操作失败不回滚已保存的值或凭据。
@@ -512,6 +525,7 @@ await oho.cookies.set(target, auth.cookies.filter(cookie => cookie.url === targe
 ```js
 const bytes = await oho.crypto.encode("abc"); // 默认 UTF-8 => Uint8Array
 const digest = await oho.crypto.md5(bytes);   // 16 个原始字节，非 hex 文本
+const mac = await oho.crypto.hmacSha256({bytes, key: rawKey}); // 32 个原始字节；原始 Uint8Array key
 const hex = await oho.crypto.decode(digest, "hex"); // 小写 hex 字符串
 const raw = await oho.crypto.encode(hex, "hex");
 const b64 = await oho.crypto.decode(bytes, "base64");
@@ -523,7 +537,7 @@ const text = await oho.crypto.decode(plain); // 严格 UTF-8
 
 - 所有方法返回 Promise。`encode(text,encoding)` 将文本表示解析为 Uint8Array；`decode(bytes,encoding)` 将字节转为字符串。encoding 只支持 `utf8`（默认）、`hex`、`base64`。
 - hex 必须偶数长度、仅十六进制字符；输出小写。base64 为标准字母表、正确 `=` padding，不接受空白或 URL-safe 变体。UTF-8 解码不替换无效字节。
-- bytes/key 必须 Uint8Array，不接受 number[]、字符串或自动密码派生。AES 为 ECB，无 IV；key 为原始 16/24/32 字节（AES-128/192/256），不是自动 UTF-8/MD5 后的值，源自行 encode/派生。
+- bytes/key 必须 Uint8Array，不接受 number[]、字符串或自动密码派生。HMAC-SHA256 使用标准 HMAC，输出32字节，可用 decode(mac,'hex') 转为小写签名；key 同样受8 MiB限制。AES 为 ECB，无 IV；key 为原始 16/24/32 字节（AES-128/192/256），不是自动 UTF-8/MD5 后的值，源自行 encode/派生。
 - ciphertext 必须 16 字节对齐。padding 默认为 `pkcs7`，校验并移除完整填充，空密文无效；`none` 不移除任何字节，可处理空输入。不支持 zero padding。
 - 二进制输入/codec 输出最多 8 MiB；文本输入最多 16 Mi 字符；超限 limitExceeded，格式/填充错误 invalidData，不包含输入或密钥值。不记录运算内容日志。
 - 成熟 Dart crypto/PointyCastle 实现，后台 isolate 顺序执行，全应用最多接纳4个任务，满时 busy；不承诺浏览器 crypto/subtle 或加密算法集合。

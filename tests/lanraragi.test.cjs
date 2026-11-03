@@ -181,9 +181,9 @@ test('metadata, quoted exact tag searches, cover authentication and unchanged ch
   assert.equal(comic.description, '简介');
   assert.equal(comic.tags.length, 5);
   assert.equal(comic.footer, '3P | cbz');
-  assert.deepEqual(json(comic.listHiddenTagGroups), ['页数', '文件类型']);
+  assert.equal(comic.listHiddenTagGroups, undefined);
   assert.equal(comic.addedAt, '1970-01-01T00:02:03.000Z');
-  assert.deepEqual(json(comic.tags.slice(3)), [{ kind: 'pages', group: '页数', name: '3' }, { kind: 'format', group: '文件类型', name: 'cbz' }]);
+  assert.deepEqual(json(comic.tags.slice(3)), [{ kind: 'metadata', group: '页数', name: '3' }, { kind: 'metadata', group: '文件类型', name: 'cbz' }]);
   assert.equal(comic.tags[0].kind, 'author');
   assert.deepEqual(json(comic.tags.map(tag => tag.group ?? null)), ['artist', 'language', null, '页数', '文件类型']);
   assert.equal(comic.tags[0].name, 'Jane Doe');
@@ -214,9 +214,9 @@ test('description only uses a nonblank summary and clears absent summaries', asy
     const listed = (await source.search({ query: '', page: 1 })).items[0];
     for (const comic of [detail, listed]) {
       assert.equal(comic.description, expected);
-      assert.deepEqual(json(comic.tags.filter(tag => ['pages', 'format'].includes(tag.kind))), [
-        { kind: 'pages', group: '页数', name: '3' },
-        { kind: 'format', group: '文件类型', name: 'cbz' },
+      assert.deepEqual(json(comic.tags.filter(tag => tag.kind === 'metadata')), [
+        { kind: 'metadata', group: '页数', name: '3' },
+        { kind: 'metadata', group: '文件类型', name: 'cbz' },
       ]);
     }
   }
@@ -226,7 +226,7 @@ test('missing archive facts do not create synthetic description or metadata tags
   const { source } = load({}, () => ({ ...archive(), summary: null, pagecount: undefined, extension: '  ' }));
   const comic = await source.getComic({ comicId: ID });
   assert.equal(comic.description, null);
-  assert.equal(comic.tags.some(tag => ['pages', 'format'].includes(tag.kind)), false);
+  assert.equal(comic.tags.some(tag => tag.kind === 'metadata'), false);
 });
 
 test('reading preserves page order and works after runtime recreation', async () => {
@@ -479,13 +479,13 @@ test('Tankoubon search, detail, unified tags and cover use Tankoubon identity', 
   const detail = await source.getComic({ comicId: TANK });
   assert.equal(detail.title, '合集');
   assert.equal(detail.description, '合集简介');
-  assert.equal(detail.tags.find(t => t.kind === 'pages').name, '6');
+  assert.equal(detail.tags.find(t => t.kind === 'metadata' && t.group === '页数').name, '6');
   assert.equal(detail.tags.find(t => t.kind === 'author').name, 'Jane Doe');
   assert.deepEqual(json(detail.tags.filter(t => t.searchQuery).map(t => t.searchQuery)), [
     '"artist:Jane Doe"', '"language:汉语"', '"comedy"', '"group:Jane Doe"', '"artist:jane doe"',
   ]);
-  assert.equal(detail.tags.find(t => t.kind === 'format').name, 'tank');
-  assert.equal(listed.tags.find(t => t.kind === 'format').name, 'tank');
+  assert.equal(detail.tags.find(t => t.kind === 'metadata' && t.group === '文件类型').name, 'tank');
+  assert.equal(listed.tags.find(t => t.kind === 'metadata' && t.group === '文件类型').name, 'tank');
   assert.equal(requests.some(r => new URL(r.url).pathname.endsWith('/tags')), false);
   const directory = await source.getChapters({ comicId: TANK });
   assert.deepEqual(json(directory.items.map(c => [c.id, c.title, c.group ?? null])), [

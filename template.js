@@ -26,6 +26,10 @@ const settings = [
   // Account login alternative: declare credential fields as usual, then add
   // {key:'login',type:'button',label:'Login',role:'login',loggedIn:false,
   //  form:['username','password']} and a role:'logout' button.
+  // Optional login registerUrl:'https://example.org/register' adds only a
+  // '创建账号' entry reusing the source's temporary WebView, never submitting
+  // login inputs or importing registration cookies. Closing returns to login.
+  // HTTP(S) only, no embedded credentials; this is not a regular setting.
   // getSettings() must return the source's current loggedIn state. The host
   // hides form items from the source list and renders them on the login page.
   // form can also reference alternate login buttons (for example WebView login).
@@ -56,11 +60,12 @@ const comic = {
   tags: [
     // group is a source-defined display label, independent of semantic kind.
     // Omit group for ungrouped tags. Group/tag order is preserved by the host.
-    // Only tags with an explicit searchQuery are clickable; requires search().
-    // The host opens search results with this query visible and editable.
+    // searchQuery opens editable search results; requires search().
+    // Alternatively listTarget:{kind:'category',id:'...'} opens getList in this source.
+    // searchQuery/listTarget are mutually exclusive. Metadata permits neither.
     { kind: "author", group: "作者", name: "Example author", searchQuery: "Example author" },
     { kind: "genre", group: "题材", name: "Adventure", searchQuery: "Adventure" },
-    { kind: "format", group: "文件类型", name: "zip" }, // Display-only metadata.
+    { kind: "metadata", group: "文件类型", name: "zip" }, // Detail-only, no navigation; long-press copies.
   ],
 };
 
@@ -141,10 +146,10 @@ defineSource({
     requireComic(comicId);
     return { ...comic, description: "Replace the demo data with website parsing.", status: "ongoing",
       tags: [...comic.tags,
-        {kind: "info", group: "更新", name: "2026-10-31"},
-        {kind: "info", group: "浏览", name: "0"},
-        {kind: "info", group: "点赞", name: "0"},
-      ], // No searchQuery: display-only tags, rendered like every other group.
+        {kind: "metadata", group: "更新", name: "2026-10-31"},
+        {kind: "metadata", group: "浏览", name: "0"},
+        {kind: "metadata", group: "点赞", name: "0"},
+      ], // Metadata uses normal detail pills, but is always hidden from list tags.
       related: [],
     };
   },
@@ -227,12 +232,18 @@ defineSource({
   },
 
   // Read-only, plain text, one-based direct pages. No post-comment hook.
-  // Item: {id, author, content, createdAt?, timeText?, avatarUrl?}.
+  // Item: {id, author, content, createdAt?, timeText?, avatarUrl?, replyCount?}.
   // createdAt needs a real timezone; preserve unknown local dates as timeText.
   async getComments({ comicId, page }) {
     requireComic(comicId);
     return { items: [], totalPages: 1 };
   },
+
+  // Optional read-only replies, using the same infinite-scroll page contract.
+  // replyCount is a nonnegative integer; entry shown only with this hook.
+  // async getCommentReplies({comicId, commentId, page}) {
+  //   return {items: [], totalPages: 1};
+  // },
 
   async getList({ target, page, filters = {} }) {
     return { items: page === 1 ? [comic] : [], totalPages: 1 };
@@ -331,6 +342,7 @@ defineSource({
 // Generic crypto (Promise methods, not WebCrypto):
 // const digest = await oho.crypto.md5(await oho.crypto.encode("abc", "utf8"));
 // const hex = await oho.crypto.decode(digest, "hex");
+// const mac = await oho.crypto.hmacSha256({bytes: message, key: rawKey}); // 32 raw bytes
 // const plain = await oho.crypto.aesEcbDecrypt({bytes: cipher, key: rawKey, padding: "pkcs7"});
 // Raw key: 16/24/32 bytes, no derivation or IV. "none" keeps all decrypted bytes.
 // encode(text, "base64"/"hex") parses text to bytes; decode reverses it.

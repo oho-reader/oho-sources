@@ -148,10 +148,10 @@ function toComic(item, config) {
       searchQuery: '"' + raw + '"',
     });
   }
-  if (Number.isInteger(item.pagecount) && item.pagecount > 0) tags.push({ kind: "pages", group: "页数", name: String(item.pagecount) });
-  else if (isTank(item.arcid)) tags.push({ kind: "pages", group: "页数", name: "未知" });
+  if (Number.isInteger(item.pagecount) && item.pagecount > 0) tags.push({ kind: "metadata", group: "页数", name: String(item.pagecount) });
+  else if (isTank(item.arcid)) tags.push({ kind: "metadata", group: "页数", name: "未知" });
   const extension = isTank(item.arcid) ? "tank" : item.extension;
-  if (typeof extension === "string" && extension.trim()) tags.push({ kind: "format", group: "文件类型", name: extension.trim() });
+  if (typeof extension === "string" && extension.trim()) tags.push({ kind: "metadata", group: "文件类型", name: extension.trim() });
   const listInfo = [];
   if (Number.isInteger(item.pagecount) && item.pagecount > 0) listInfo.push(item.pagecount + "P");
   if (typeof extension === "string" && extension.trim()) listInfo.push(extension.trim());
@@ -164,7 +164,6 @@ function toComic(item, config) {
       || (typeof item.filename === "string" && item.filename.trim()) || item.arcid,
     coverUrl: config.base + "/api/" + (isTank(item.arcid) ? "tankoubons/" : "archives/") + item.arcid + "/thumbnail",
     tags, description: description || null,
-    listHiddenTagGroups: ["页数", "文件类型"],
     footer: listInfo.join(" | ") || null,
     ...(added && Number.isFinite(added.getTime()) ? { addedAt: added.toISOString() } : {}),
   };

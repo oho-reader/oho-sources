@@ -35,6 +35,11 @@ const JM_SETTINGS = [
 ];
 let jmBoot = null;
 let jmStartupPending = true;
+let jmAuthEpoch = 0;
+let jmAuthRevision = 0;
+let jmAuthTail = Promise.resolve();
+let jmRelogin = null;
+const jmRequests = new Set();
 const jmCheckIns = new Map();
 const jmWrites = new Map();
 
@@ -136,12 +141,62 @@ async function jmContext(refreshDomains = true) {
   }
   return jmBoot;
 }
-async function jmRaw(path, body, timeoutMs = 8000) {
+function jmCheckAuth(epoch) {
+  if (epoch !== jmAuthEpoch) throw jmError("cancelled", "登录状态已改变，请重试");
+}
+function jmQueueAuth(operation) {
+  const pending = jmAuthTail.then(async () => {
+    // Old responses can update the host Cookie jar. Drain admitted transports
+    // before replacing/clearing the session, without waiting on retrying hooks.
+    await Promise.allSettled([...jmRequests]);
+    return operation();
+  });
+  jmAuthTail = pending.catch(() => {});
+  return pending;
+}
+async function jmForgetAuth() {
+  await oho.cookies.clear();
+  await oho.storage.remove("uid");
+  await oho.secrets.remove("credentials");
+}
+async function jmAuthenticate(username, password, epoch, expectedUid, deadline) {
+  jmCheckAuth(epoch);
+  if (expectedUid) await oho.cookies.clear();
+  const data = jmWriteResult(await jmRaw("/login", "username=" + encodeURIComponent(username) + "&password=" + encodeURIComponent(password), deadline ? 6000 : 8000, epoch, deadline));
+  if (!data.uid) throw jmError("requestFailed", "JM 未确认登录成功");
+  const uid = jmId(data.uid);
+  if (expectedUid && uid !== expectedUid) {
+    await jmForgetAuth();
+    throw jmError("loginRequired", "JM 重新登录账号不一致，请手动登录");
+  }
+  jmCheckAuth(epoch);
+  await oho.secrets.set("credentials", { username, password, uid });
+  await oho.storage.set("uid", uid);
+  jmCheckAuth(epoch);
+  jmAuthRevision++;
+}
+async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline) {
+  // Auth mutations are serialized, so reads/writes cannot use half-updated cookies.
+  // /login itself runs inside that queue and must not await its own completion.
+  if (path !== "/login") await jmAuthTail;
+  jmCheckAuth(epoch);
   const context = await jmContext();
   const time = Math.floor(Date.now() / 1000);
   const headers = { ...jmHeaders(), Authorization: "Bearer", token: await jmMd5(time + "18comicAPPContent"), tokenparam: time + ",2.0.16" };
   if (body !== undefined) headers["Content-Type"] = "application/x-www-form-urlencoded";
-  const response = await oho.http.request({ url: context.base + path, method: body === undefined ? "GET" : "POST", headers, ...(body === undefined ? {} : { body }), responseType: "text", timeoutMs });
+  // Authentication may have queued while request headers were being prepared.
+  if (path !== "/login") await jmAuthTail;
+  jmCheckAuth(epoch);
+  if (deadline !== undefined) {
+    timeoutMs = Math.min(timeoutMs, deadline - Date.now());
+    if (timeoutMs < 1) throw jmError("requestFailed", "JM 请求超时，请重试");
+  }
+  const request = oho.http.request({ url: context.base + path, method: body === undefined ? "GET" : "POST", headers, ...(body === undefined ? {} : { body }), responseType: "text", timeoutMs });
+  jmRequests.add(request);
+  let response;
+  try { response = await request; }
+  finally { jmRequests.delete(request); }
+  jmCheckAuth(epoch);
   let payload = response.body;
   if (typeof payload === "string") {
     try { payload = JSON.parse(payload); } catch (_) { payload = null; }
@@ -165,10 +220,43 @@ async function jmRaw(path, body, timeoutMs = 8000) {
     throw error;
   }
   if (typeof envelope.data !== "string") throw jmError("requestFailed", String(envelope.errorMsg || envelope.msg || "JM 未返回有效数据"));
-  return jmDecrypt(envelope.data, time + "185Hcomic3PAPP7R");
+  const data = await jmDecrypt(envelope.data, time + "185Hcomic3PAPP7R");
+  jmCheckAuth(epoch);
+  return data;
+}
+async function jmRead(path) {
+  const epoch = jmAuthEpoch, deadline = Date.now() + 18000;
+  await jmAuthTail;
+  jmCheckAuth(epoch);
+  const uid = await oho.storage.get("uid"), revision = jmAuthRevision;
+  try { return await jmRaw(path, undefined, 8000, epoch, deadline); }
+  catch (error) {
+    // Only the explicit membership-expired response is safe to interpret as 401 auth.
+    if (error.code !== "loginRequired" || !uid) throw error;
+    jmCheckAuth(epoch);
+    if (revision === jmAuthRevision) {
+      if (!jmRelogin) {
+        jmRelogin = jmQueueAuth(async () => {
+          jmCheckAuth(epoch);
+          if (revision !== jmAuthRevision) return;
+          const credentials = await oho.secrets.get("credentials");
+          if (!credentials || credentials.uid !== String(uid) ||
+              typeof credentials.username !== "string" || !credentials.username ||
+              typeof credentials.password !== "string" || !credentials.password) throw error;
+          await jmAuthenticate(credentials.username, credentials.password, epoch, String(uid), deadline);
+        });
+      }
+      const pending = jmRelogin;
+      try { await pending; }
+      finally { if (jmRelogin === pending) jmRelogin = null; }
+    }
+    jmCheckAuth(epoch);
+    // One retry only. Raw POST mutations never pass through this retry path.
+    return jmRaw(path, undefined, 8000, epoch, deadline);
+  }
 }
 async function jmApi(path, body) {
-  const value = await jmRaw(path, body);
+  const value = body === undefined ? await jmRead(path) : await jmRaw(path, body);
   if (await oho.settings.get("dailyCheckInTask")) {
     // Await the guarded task: no detached work is allowed to outlive a hook.
     // Signing in cannot fail the original read or trigger replay of a write.
@@ -177,6 +265,9 @@ async function jmApi(path, body) {
   return value;
 }
 async function jmRequireLogin() {
+  const epoch = jmAuthEpoch;
+  await jmAuthTail;
+  jmCheckAuth(epoch);
   if (!await oho.storage.get("uid")) throw jmError("loginRequired", "请先在 JM 源设置中登录");
 }
 function jmWriteResult(data) {
@@ -195,7 +286,7 @@ function jmConfirmWrite(data) {
 }
 async function jmRefreshImages() {
   const stream = String(await oho.settings.get("imageStream") || "1");
-  const data = jmObject(await jmRaw("/setting?app_img_shunt=" + encodeURIComponent(stream) + "&express="));
+  const data = jmObject(await jmRead("/setting?app_img_shunt=" + encodeURIComponent(stream) + "&express="));
   const image = jmOrigin(data.img_host);
   await oho.storage.set("imageHost", image);
   (await jmContext()).image = image;
@@ -231,9 +322,10 @@ function jmSort(filters, fallback = "mr") {
   return sort;
 }
 async function jmAlbum(comicId) { return jmObject(await jmApi("/album?id=" + jmId(comicId))); }
-async function jmState(comicId) {
+async function jmState(comicId, reauthenticate = true) {
   await jmRequireLogin();
-  const data = jmObject(await jmRaw("/album?id=" + jmId(comicId)));
+  const path = "/album?id=" + jmId(comicId);
+  const data = jmObject(await (reauthenticate ? jmRead(path) : jmRaw(path)));
   const isFavorited = jmFlag(data.is_favorite);
   return { comicId: jmId(comicId), isFavorited, folderIds: isFavorited === false ? [] : null };
 }
@@ -277,7 +369,7 @@ async function jmSetFavorite(comicId, folderId) {
     const pendingKey = "uncertainFavorite:" + jmId(await oho.storage.get("uid")) + ":" + id;
     const pending = await oho.storage.get(pendingKey);
     if (pending && pending.stage === "move" && folderId !== null) throw jmError("outcomeUnknown", "上次移动结果未确认，请在网站核对并处理；为避免重复移动，已停止本次操作");
-    const state = await jmState(id);
+    const state = await jmState(id, false);
     if (state.isFavorited === null) throw jmError("stateUnknown", "无法确认当前收藏状态，未执行操作");
     const desired = folderId !== null;
     if (state.isFavorited !== desired) {
@@ -293,14 +385,14 @@ async function jmSetFavorite(comicId, folderId) {
           throw error;
         }
         let actual;
-        try { actual = await jmState(id); } catch (_) { throw jmError("outcomeUnknown", "收藏请求结果未确认，请重新查询状态；不会直接重试切换"); }
+        try { actual = await jmState(id, false); } catch (_) { throw jmError("outcomeUnknown", "收藏请求结果未确认，请重新查询状态；不会直接重试切换"); }
         if (actual.isFavorited !== desired) throw jmError("outcomeUnknown", "收藏请求未确认达到目标状态，请核对后重试");
         result = null;
       }
       if (result && result.type !== (desired ? "add" : "remove")) {
         // Unknown/mismatched response must never lead to another blind toggle.
         let actual;
-        try { actual = await jmState(id); }
+        try { actual = await jmState(id, false); }
         catch (_) { throw jmError("outcomeUnknown", "无法核对收藏动作，请重新读取状态"); }
         if (actual.isFavorited !== desired) throw jmError("outcomeUnknown", "网站返回的收藏动作与预期不一致，请核对状态");
       }
@@ -333,24 +425,27 @@ defineSource({
   explore: [{ id: "home", title: "禁漫天堂", target: { kind: "home" } }],
   favorites: { folders: true, create: true, membership: "single" },
   async getSettings() {
+    await jmAuthTail;
     const uid = await oho.storage.get("uid");
     return JM_SETTINGS.map(item => item.role === "login" ? { ...item, loggedIn: !!uid } : item);
   },
   async onAction({ key, values = {} }) {
     if (key === "login") {
       const { username, password } = values;
-      if (!username || !password) throw jmError("invalidData", "请先填写用户名和密码");
-      await oho.cookies.clear();
-      await oho.storage.remove("uid");
-      const data = jmWriteResult(await jmRaw("/login", "username=" + encodeURIComponent(username) + "&password=" + encodeURIComponent(password)));
-      if (!data.uid) throw jmError("requestFailed", "JM 未确认登录成功");
-      const uid = jmId(data.uid);
-      await oho.storage.set("uid", uid);
+      if (typeof username !== "string" || !username || typeof password !== "string" || !password) throw jmError("invalidData", "请先填写用户名和密码");
+      const epoch = ++jmAuthEpoch;
+      jmRelogin = null;
+      await jmQueueAuth(async () => {
+        jmCheckAuth(epoch);
+        await jmForgetAuth();
+        await jmAuthenticate(username, password, epoch);
+      });
       return { message: "登录成功" };
     }
     if (key === "logout") {
-      await oho.cookies.clear();
-      await oho.storage.remove("uid");
+      jmAuthEpoch++;
+      jmRelogin = null;
+      await jmQueueAuth(jmForgetAuth);
       return { message: "已退出登录" };
     }
     if (key === "refreshDomains") {
@@ -368,8 +463,9 @@ defineSource({
       jmBoot = null;
     }
     if (key === "username" || key === "password") {
-      await oho.cookies.clear();
-      await oho.storage.remove("uid");
+      jmAuthEpoch++;
+      jmRelogin = null;
+      await jmQueueAuth(jmForgetAuth);
     }
     return null;
   },
@@ -443,7 +539,7 @@ defineSource({
     const updated = Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp * 1000).toISOString().slice(0, 10) : null;
     const infoTags = [["更新", updated], ["浏览", jmDisplayCount(data.total_views)], ["点赞", jmDisplayCount(data.likes)]]
       .filter(([, value]) => value !== null)
-      .map(([group, value]) => ({ kind: "info", group, name: String(value) }));
+      .map(([group, value]) => ({ kind: "metadata", group, name: String(value) }));
     return {
       id, title: String(data.name || "JM" + id), coverUrl: jmCover(host, id), description: String(data.description || ""),
       tags: [...jmTags(data.author, "作者", "author"), ...jmTags(data.tags, "标签", "genre"), ...jmTags(data.works, "作品", "work"), ...jmTags(data.actors, "角色", "character"), ...infoTags],

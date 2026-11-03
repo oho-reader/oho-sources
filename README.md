@@ -8,6 +8,14 @@ Oho 漫画源独立仓库，与应用分开维护和发布。
 
 仅依赖 Oho 的 `apiVersion`，不引用应用内部实现。本仓库不收录漫画内容。
 
+## Picacg
+
+`sources/picacg.js`（API v1）：账号登录与只读请求过期后重登；随机、最新、日周月榜、主题分类、作者分类、搜索排序、详情、相关推荐、章节阅读、只读评论与回复、无文件夹网络收藏。普通设置仅为参考源的 API 地址、图片质量、分流和收藏排序；登录页「创建账号」复用临时 WebView 打开原注册网址，不提交登录输入或导入注册页凭据。账号密码与 token 按 API 地址绑定保存在 secrets，注销或切换地址时清除。
+
+列表标题不附加页数，footer 使用 `50P | 1024 likes`。详情上传者、更新时间、页数及统计使用 metadata tags；不显示点赞或发送评论操作。榜单单页，随机通过刷新重新取样；章节使用真实 order，不重新编号。收藏写前读取、写后确认，不自动重放 toggle。
+
+行为与协议参考 [venera-configs/picacg.js](https://github.com/venera-app/venera-configs/blob/a04e05591f7832f7166d6660546613c114d6738a/picacg.js)（1.0.6）。该参考树未查到明确复制许可，本源独立实现 Oho 契约，不移植 Venera 代码。需要支持 metadata/listTarget、只读回复和 HMAC-SHA256 的 Oho 宿主。未做真机或活站验收；全量目录/章节分页共用24秒预算，单 HTTP 最多5秒，大目录或慢站可能明确失败而非返回部分目录。
+
 ## EHentai
 
 `sources/ehentai.js`（id 与名称均为 `ehentai`，API v1）：

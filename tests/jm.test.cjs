@@ -94,10 +94,10 @@ test('encrypted API authentication, detail metadata and all tag groups', async (
   const result = await source.getComic({ comicId: 'jm500000' });
   assert.equal(result.id, '500000'); assert.equal(result.title, 'Test');
   assert.deepEqual(plain(result.tags.map(t => t.group)), ['作者', '标签', '作品', '角色', '更新', '浏览', '点赞']);
-  assert.deepEqual(plain(result.tags.filter(t => t.kind === 'info')), [
-    { kind: 'info', group: '更新', name: '2023-11-14' },
-    { kind: 'info', group: '浏览', name: '100' },
-    { kind: 'info', group: '点赞', name: '7' },
+  assert.deepEqual(plain(result.tags.filter(t => t.kind === 'metadata')), [
+    { kind: 'metadata', group: '更新', name: '2023-11-14' },
+    { kind: 'metadata', group: '浏览', name: '100' },
+    { kind: 'metadata', group: '点赞', name: '7' },
   ]);
   assert.equal(result.related[0].id, '42');
   assert.match(result.coverUrl, /\/media\/albums\/500000_3x4.jpg$/);
@@ -333,12 +333,12 @@ test('home does not wait for optional image discovery; covers resolve the select
   assert.equal(h.requests.filter(r => new URL(r.url).pathname === '/setting').length, 1);
 });
 
-test('login validates uid; expired login is not automatically replayed', async () => {
+test('login validates uid; expired reads relogin and retry only once', async () => {
   const { source, requests } = load(url => url.pathname === '/login' ? { uid: 100 } : { statusCode: 401, body: { errorMsg: '請先登入會員' } });
   assert.equal((await source.onAction({ key: 'login', values: { username: 'A&B', password: 'secret' } })).message, '登录成功');
   assert.ok(requests[0].body.includes('username=A%26B'));
   await rejectsCode(() => source.getFavoriteStates({ comicIds: ['42'] }), 'loginRequired');
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 4);
 });
 
 test('encrypted domain discovery applies once and falls back without blocking', async () => {
@@ -453,7 +453,7 @@ test('display counts retain website text instead of silently losing formatted nu
   const result = await source.getComic({ comicId: '500000' });
   assert.equal(result.tags.find(t => t.group === '浏览').name, '1.2万');
   assert.equal(result.tags.find(t => t.group === '点赞').name, '1,234');
-  assert.ok(result.tags.filter(t => t.kind === 'info').every(t => t.searchQuery === undefined));
+  assert.ok(result.tags.filter(t => t.kind === 'metadata').every(t => t.searchQuery === undefined));
 });
 
 test('daily message-only API rejects unknown failures and accepts documented success shapes', async () => {
