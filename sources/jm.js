@@ -422,7 +422,7 @@ async function jmSetFavorite(comicId, folderId) {
 defineSource({
   settings: JM_SETTINGS,
   searchFilters: [JM_SORT_FILTER], listFilters: [JM_SORT_FILTER],
-  explore: [{ id: "home", title: "禁漫天堂", target: { kind: "home" } }],
+  explore: [{ id: "home", title: "首页", target: { kind: "home" } }],
   favorites: { folders: true, create: true, membership: "single" },
   async getSettings() {
     await jmAuthTail;

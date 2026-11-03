@@ -33,11 +33,8 @@ const PICA_CATEGORIES = [
   "強暴", "非人類", "艦隊收藏", "Love Live", "SAO 刀劍神域", "Fate", "東方", "WEBTOON", "禁書目錄", "歐美", "Cosplay", "重口地帶",
 ];
 const PICA_EXPLORE = [
-  { id: "random", title: "哔咔随机", target: { kind: "random" } },
-  { id: "latest", title: "哔咔最新", target: { kind: "latest" } },
-  { id: "H24", title: "哔咔日榜", target: { kind: "ranking", period: "H24" } },
-  { id: "D7", title: "哔咔周榜", target: { kind: "ranking", period: "D7" } },
-  { id: "D30", title: "哔咔月榜", target: { kind: "ranking", period: "D30" } },
+  { id: "random", title: "随机", target: { kind: "random" } },
+  { id: "latest", title: "最新", target: { kind: "latest" } },
 ];
 let picaRelogin = null;
 let picaAuthEpoch = 0;
@@ -321,8 +318,8 @@ defineSource({
   },
   async getCategories() {
     return [
-      { title: "主题", items: PICA_CATEGORIES.map(name => ({ title: name, target: { kind: "category", param: "c", name } })) },
       { title: "排行", items: ["H24", "D7", "D30"].map((period, i) => ({ title: ["日", "周", "月"][i], target: { kind: "ranking", period } })) },
+      { title: "主题", items: PICA_CATEGORIES.map(name => ({ title: name, target: { kind: "category", param: "c", name } })) },
     ];
   },
   async getList({ target, page, filters = {} }) {
