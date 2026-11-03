@@ -251,8 +251,13 @@ defineSource({
   //   return {items: [], totalPages: 1};
   // },
 
+  // Only getList may declare singlePage:true for a structurally unpaginated
+  // target/filter combination. The host hides navigation and never flips pages.
+  // totalPages may be omitted (or 1); nextCursor must be absent/null.
+  // Omitted/false keeps navigation, even when totalPages happens to be 1.
+  // Never infer this flag from result count or use it for search results.
   async getList({ target, page, filters = {} }) {
-    return { items: page === 1 ? [comic] : [], totalPages: 1 };
+    return { items: page === 1 ? [comic] : [], singlePage: true };
   },
 
   async resolveCover({ url }) {

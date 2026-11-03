@@ -323,11 +323,15 @@ defineSource({
     const config = await picaConfig();
     await picaSession(config);
     let path;
-    if (target.kind === "random" || target.kind === "ranking") {
-      if (target.kind === "ranking" && !["H24", "D7", "D30"].includes(target.period)) throw picaError("invalidData", "无效的排行周期");
-      if (page > 1) return { items: [], totalPages: 1 };
-      path = target.kind === "random" ? "comics/random" : "comics/leaderboard?tt=" + target.period + "&ct=VC";
-      return { items: picaArray((await picaRead(config, path)).comics).map(picaComic), totalPages: 1 };
+    if (target.kind === "random") {
+      // Each requested page draws a fresh batch; the endpoint has no page parameter.
+      return { items: picaArray((await picaRead(config, "comics/random")).comics).map(picaComic) };
+    }
+    if (target.kind === "ranking") {
+      if (!["H24", "D7", "D30"].includes(target.period)) throw picaError("invalidData", "无效的排行周期");
+      if (page > 1) return { items: [], singlePage: true };
+      path = "comics/leaderboard?tt=" + target.period + "&ct=VC";
+      return { items: picaArray((await picaRead(config, path)).comics).map(picaComic), singlePage: true };
     }
     if (target.kind === "latest") path = "comics?page=" + page + "&s=dd";
     else if (target.kind === "category") {

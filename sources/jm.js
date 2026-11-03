@@ -522,9 +522,9 @@ defineSource({
     const host = await jmImageHost();
     if (target.kind === "weekly") {
       if (!filters.period || !["manga", "hanman", "another"].includes(filters.type)) throw jmError("invalidData", "请选择每周必看的期数和类型");
-      if (page > 1) return { items: [], totalPages: 1 };
+      if (page > 1) return { items: [], singlePage: true };
       const data = jmObject(await jmApi("/week/filter?id=" + encodeURIComponent(filters.period) + "&type=" + encodeURIComponent(filters.type) + "&page=0"));
-      return { items: jmArray(data.list).map(e => jmComic(e, host)), totalPages: 1 };
+      return { items: jmArray(data.list).map(e => jmComic(e, host)), singlePage: true };
     }
     if (!["home", "category", "ranking"].includes(target.kind)) throw jmError("unsupported", "未知的 JM 栏目");
     const category = target.kind === "category" ? String(target.id) : "0";

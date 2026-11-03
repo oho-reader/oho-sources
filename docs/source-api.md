@@ -109,6 +109,15 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 // 目标页无内容返回 items: []；站点报错则抛出相应错误，宿主如实展示。
 // 仅支持游标的网站应显式声明 cursor 模式，不能伪造总页数或直接跳页。
 
+// 仅 getList：对确定不分页的 target/filters 组合显式声明固定单页。
+{items: [], singlePage: true}
+// 宿主隐藏分页栏，不请求后续页；刷新仍重新请求第一页/初始游标。
+// singlePage 可省略或为 false，此时保留分页栏，即使 totalPages 为 1。
+// 只能基于入口本身不支持分页的事实声明，不得根据当前结果条数、
+// totalPages:1 或 nextCursor:null 推断。搜索始终保留分页栏，不使用此标记。
+// true 时 totalPages 可省略或为 1，nextCursor 只能省略/null；矛盾信息报契约错误。
+// cursor 模式仍须返回 nextCursor:null；声明不改变方法的 page/cursor 参数模式。
+
 // defineSource({pagination:{search:'cursor',getList:'cursor',getFavoriteComics:'cursor'}, ...})
 // 各方法独立声明；不声明或声明 'page' 保持页码模式。
 // cursor 模式只传 cursor（首次 null），不传 page：
