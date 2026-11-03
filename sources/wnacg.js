@@ -26,6 +26,8 @@ const WN_GROUPS = [
   ["韓漫", ["韓漫", "漢化", "生肉"], [19, 20, 21]],
 ];
 const WN_CARDS = "div.grid div.gallary_wrap > ul.cc > li";
+// Detail tags remain available, but never appear in comic lists after cache merges.
+const WN_LIST_HIDDEN_TAG_GROUPS = ["頁數", "章節", "分類", "標籤"];
 let wnBoot = null;
 let wnRefreshing = null;
 const wnImageCache = new Map();
@@ -136,8 +138,11 @@ async function wnCards(html, base, selector = WN_CARDS) {
     const title = await wnText(node.html, "div.info > div.title > a");
     if (!id || !title) throw wnError("invalidData", "漫画列表格式异常");
     const cover = await wnAttr(node.html, "div.pic_box > a > img", "src");
-    const info = (await wnText(node.html, "div.info > div.info_col")).replace(/[\n\t]/g, "");
-    items.push({ id, title, ...(cover ? { coverUrl: wnMedia(cover, base) } : {}), ...(info ? { description: info } : {}) });
+    const info = await wnText(node.html, "div.info > div.info_col");
+    const count = /[\d,]+\s*張圖片/.exec(info)?.[0].replace(/\s+/g, "");
+    const date = /\d{4}-\d{2}-\d{2}/.exec(info)?.[0];
+    const footer = [count, date].filter(Boolean).join("，");
+    items.push({ id, title, listHiddenTagGroups: WN_LIST_HIDDEN_TAG_GROUPS, footer: footer || null, ...(cover ? { coverUrl: wnMedia(cover, base) } : {}) });
   }
   return items;
 }
@@ -228,7 +233,7 @@ async function wnFavorites(base, folderId, page) {
     const favoriteId = /del-id-(\d+)/.exec(del)?.[1];
     if (!title || !favoriteId) throw wnError("invalidData", "收藏列表格式异常");
     // The server's local timestamp has no known zone: do not invent addedAt.
-    items.push({ id, title, favoriteId, ...(time ? { subtitle: time } : {}), ...(cover ? { coverUrl: wnMedia(cover, base) } : {}) });
+    items.push({ id, title, favoriteId, listHiddenTagGroups: WN_LIST_HIDDEN_TAG_GROUPS, ...(time ? { subtitle: time } : {}), ...(cover ? { coverUrl: wnMedia(cover, base) } : {}) });
   }
   return { items, totalPages: await wnPages(html) };
 }
@@ -355,9 +360,10 @@ defineSource({
     const uploader = await wnText(html, "div.asTBcell.uwuinfo > a > p");
     if (uploader) tags.push({ kind: "metadata", group: "上傳者", name: uploader });
     const paragraphs = await wnSelect(html, "div.asTBcell.uwconn > p");
-    const description = paragraphs.map(node => node.text.trim()).filter(Boolean).join("\n");
+    const description = paragraphs.map(node => node.text.trim()).filter(Boolean).join("\n")
+      .replace(/^(?:簡介|简介)\s*[：:]\s*/, "").trim();
     const cover = await wnAttr(html, "div.userwrap > div.asTB > div.asTBcell.uwthumb > img", "src");
-    return { id: wnId(comicId), title, readingMode: series ? "chapters" : "gallery", tags, description, ...(cover ? { coverUrl: wnMedia(cover, base) } : {}) };
+    return { id: wnId(comicId), title, readingMode: series ? "chapters" : "gallery", listHiddenTagGroups: WN_LIST_HIDDEN_TAG_GROUPS, tags, description: description || null, ...(cover ? { coverUrl: wnMedia(cover, base) } : {}) };
   },
   async getChapters({ comicId, cursor = null }) {
     const base = await wnBase();
