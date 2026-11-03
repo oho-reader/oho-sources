@@ -429,6 +429,7 @@ defineSource({
 ```
 
 - 设置在漫画源列表内展开，普通项采用左侧标签、右侧控件；switch/dropdown 选择后立即保存，普通 textfield 通过编辑弹窗保存。没有全局确认。
+- textfield 可声明 `address:{allowPath:false}`，由宿主统一离线解析服务器地址；`allowPath` 省略为 false，true 允许部署路径。裸主机名自动补 HTTPS，显式 HTTP(S) 保留，支持端口、IPv4、IPv6 和 localhost；整理首尾空白、默认端口及末尾斜线。拒绝空输入、无效主机/端口、其他协议、内嵌凭据、查询、片段、反斜线、路径穿越及不允许的部署路径；不静默删除这些内容。只可用于非 secret textfield，不用于连通性测试。编辑弹窗在保存前显示格式错误，无效输入不落库。保存、`onSettingChanged.value` 和 `oho.settings.get` 使用同一规范化地址；非空 default 也按同一规则读取，空 default 保留为未配置状态。站点特有约束（例如 LANraragi 地址不能以 `/api` 结尾）仍由源处理。源不再自行给地址设置补协议；此规则不适用于任意站内链接或图片 URL。
 - button 默认是可点击的「标签 + 图标」行，不附加「执行」文案。可选 `icon` 为 `refresh/check/login/logout/play`，未声明时显示前进图标；可选 `actionLabel` 为右侧胶囊按钮的短文案，例如 `{key:'refresh',type:'button',label:'刷新域名列表',actionLabel:'刷新'}`。`actionLabel` 不用于账户角色按钮。
 - 账户入口用 button 的 `role:'login'` 声明，必须提供布尔 `loggedIn`，可选 `form` 是本次 `settings` 中的 key 数组。例如：
   ```js

@@ -1,0 +1,449 @@
+/* @oho-source
+{
+  "id": "wnacg",
+  "name": "紳士漫畫",
+  "version": "0.1.0",
+  "apiVersion": 1
+}
+*/
+// Independent Oho adapter. Behavior reference: venera-configs/wnacg.js 1.0.6.
+// No website JavaScript is evaluated. All host calls run inside hooks.
+const WN_SETTINGS = [
+  { key: "refreshDomains", type: "button", label: "刷新域名列表", actionLabel: "刷新" },
+  { key: "refreshDomainsOnStart", type: "switch", label: "启动时刷新域名列表", default: true },
+  { key: "domainSelection", type: "dropdown", label: "域名选择", default: "0", options: [{ value: "0", label: "自定义域名" }] },
+  { key: "domain0", type: "textfield", label: "自定义域名", default: "wnacg.com", address: { allowPath: false } },
+  { key: "username", type: "textfield", label: "用户名" },
+  { key: "password", type: "textfield", label: "密码", secret: true },
+  { key: "login", type: "button", label: "登录", role: "login", loggedIn: false, form: ["username", "password"] },
+  { key: "logout", type: "button", label: "注销", role: "logout" },
+];
+const WN_GROUPS = [
+  ["最新", ["最新"], [null]],
+  ["同人誌", ["同人誌", "漢化", "日語", "English", "CG畫集", "3D漫畫", "寫真Cosplay"], [5, 1, 12, 16, 2, 22, 3]],
+  ["單行本", ["單行本", "漢化", "日語", "English"], [6, 9, 13, 17]],
+  ["雜誌短篇", ["雜誌短篇", "漢化", "日語", "English"], [7, 10, 14, 18]],
+  ["韓漫", ["韓漫", "漢化", "生肉"], [19, 20, 21]],
+];
+const WN_CARDS = "div.grid div.gallary_wrap > ul.cc > li";
+let wnBoot = null;
+let wnRefreshing = null;
+const wnImageCache = new Map();
+function wnError(code, message) { return new oho.Error(code, message); }
+function wnId(value) {
+  const id = String(value == null ? "" : value);
+  if (!/^\d{1,24}$/.test(id)) throw wnError("invalidData", "无效的紳士漫畫编号");
+  return id;
+}
+function wnPage(value) {
+  if (!Number.isSafeInteger(value) || value < 1) throw wnError("invalidData", "无效的页码");
+  return value;
+}
+async function wnSelect(html, selector) { return oho.html.select(html, selector); }
+async function wnFirst(html, selector) { return (await wnSelect(html, selector))[0] || null; }
+async function wnText(html, selector) { return ((await wnFirst(html, selector))?.text || "").trim(); }
+async function wnAttr(html, selector, name) { return (await wnFirst(html, selector))?.attributes[name] || ""; }
+function wnMedia(value, base) {
+  const url = String(value || "").trim();
+  // The site actually emits ////host/path for some detail covers.
+  const resolved = /^\/{2,}/.test(url) ? "https:" + url.replace(/^\/+/, "//")
+    : url.startsWith("/") ? base + url : url;
+  if (!/^https?:\/\/[^\s/@?#\\]+(?:\/[^\s\\]*)?$/i.test(resolved)) {
+    throw wnError("invalidData", "无效的图片地址");
+  }
+  return resolved;
+}
+async function wnDomains() {
+  const saved = await oho.storage.get("domains");
+  return Array.isArray(saved) ? saved.filter(value => typeof value === "string" && /^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(value)) : [];
+}
+function wnRefreshDomains() {
+  if (!wnRefreshing) {
+    wnRefreshing = wnFetchDomains().finally(() => { wnRefreshing = null; });
+  }
+  return wnRefreshing;
+}
+async function wnFetchDomains() {
+  let domains = await wnDomains();
+  try {
+    const res = await oho.http.request({ url: "https://wn01.link/", timeoutMs: 4000 });
+    if (res.status !== 200 || typeof res.body !== "string") return false;
+    const next = [];
+    for (const link of await wnSelect(res.body, "a[href]")) {
+      const match = /^https?:\/\/([a-z0-9.-]+(?::\d+)?)(?:[/?#]|$)/i.exec(link.attributes.href || "");
+      if (!match) continue;
+      const host = match[1].toLowerCase();
+      if (!host.includes(".") || /wn01\.link|google\.cn|cdn-cgi/.test(host)) continue;
+      const origin = "https://" + host;
+      if (!next.includes(origin)) next.push(origin);
+    }
+    if (!next.length) return false;
+    // Values are addresses rather than list indices: reordering cannot switch servers.
+    const selected = await oho.settings.get("domainSelection");
+    if (domains.includes(selected) && !next.includes(selected)) next.push(selected);
+    domains = next;
+    await oho.storage.set("domains", domains);
+    return true;
+  } catch (_) { return false; } // Discovery failure never destroys the saved list.
+}
+async function wnBase(start = true) {
+  if (start && !wnBoot) {
+    wnBoot = (async () => {
+      if (await oho.settings.get("refreshDomainsOnStart")) await wnRefreshDomains();
+    })();
+  }
+  if (start) await wnBoot;
+  const selected = (await oho.settings.get("domainSelection")) || "0";
+  if (selected === "0") {
+    const base = await oho.settings.get("domain0");
+    if (!base) throw wnError("invalidData", "未设置自定义域名");
+    return base;
+  }
+  if (!(await wnDomains()).includes(selected)) throw wnError("invalidData", "所选域名不可用，请先刷新域名列表");
+  return selected;
+}
+async function wnRequest(base, path, body, timeoutMs = 10000) {
+  const res = await oho.http.request({
+    url: base + path, timeoutMs,
+    ...(body !== undefined ? { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body } : {}),
+  });
+  if (res.status === 401 || res.status === 403) throw wnError("loginRequired", "请登录紳士漫畫或检查站点访问权限");
+  if (res.status === 404) throw wnError("notFound", "内容不存在");
+  if (res.status !== 200 || typeof res.body !== "string") throw wnError("requestFailed", "紳士漫畫请求失败（HTTP " + res.status + "）");
+  if (/id=["']login_form["']/.test(res.body)) throw wnError("loginRequired", "请先登录紳士漫畫");
+  return res.body;
+}
+async function wnAuthBase() {
+  const base = await wnBase();
+  if ((await oho.storage.get("account"))?.base !== base) throw wnError("loginRequired", "请先登录紳士漫畫");
+  return base;
+}
+async function wnPages(html) {
+  let total = 1;
+  for (const node of await wnSelect(html, "div.f_left.paginator a, div.f_left.paginator .thispage")) {
+    const link = /-page-(\d+)(?:-|\.)/.exec(node.attributes.href || "");
+    const text = node.text.trim();
+    const page = link ? Number(link[1]) : /^\d+$/.test(text) ? Number(text) : 0;
+    if (Number.isSafeInteger(page)) total = Math.max(total, page);
+  }
+  return total;
+}
+async function wnCards(html, base, selector = WN_CARDS) {
+  const items = [];
+  for (const node of await wnSelect(html, selector)) {
+    const href = await wnAttr(node.html, "div.pic_box > a", "href");
+    const id = /-aid-(\d+)/.exec(href)?.[1];
+    const title = await wnText(node.html, "div.info > div.title > a");
+    if (!id || !title) throw wnError("invalidData", "漫画列表格式异常");
+    const cover = await wnAttr(node.html, "div.pic_box > a > img", "src");
+    const info = (await wnText(node.html, "div.info > div.info_col")).replace(/[\n\t]/g, "");
+    items.push({ id, title, ...(cover ? { coverUrl: wnMedia(cover, base) } : {}), ...(info ? { description: info } : {}) });
+  }
+  return items;
+}
+function wnAlbumPath(value, base) {
+  const path = String(value || "").replace(base, "");
+  if (!/^\/albums(?:-[a-z0-9_%.-]+)?\.html$/i.test(path)) throw wnError("invalidData", "无效的分类地址");
+  return path;
+}
+function wnCursor(cursor, base, id, kind) {
+  if (cursor == null) return { page: 1, offset: 0, seen: [] };
+  let data;
+  try { data = JSON.parse(cursor); } catch (_) { throw wnError("invalidData", "无效的分页标记"); }
+  if (!data || typeof data !== "object" || data.base !== base || data.id !== id || data.kind !== kind || !Number.isSafeInteger(data.offset) || data.offset < 0) throw wnError("invalidData", "分页标记已失效");
+  const seen = data.seen || [];
+  if (!Array.isArray(seen) || seen.some(value => typeof value !== "string" || !/^\d{1,24}$/.test(value)) || new Set(seen).size !== seen.length || (kind === "chapters" && seen.length !== data.offset)) throw wnError("invalidData", "分页标记已失效");
+  return { page: wnPage(data.page), offset: data.offset, seen };
+}
+function wnNext(base, id, page, offset, kind, seen) { return JSON.stringify({ base, id, page, offset, kind, ...(seen ? { seen } : {}) }); }
+function wnDetailPath(id, page = 1) { return `/photos-index-page-${page}-aid-${wnId(id)}.html?order=asc&mode=list`; }
+// Decode only string literals. Never eval script returned by a remote website.
+function wnString(literal) {
+  const quote = literal[0];
+  if ((quote !== '"' && quote !== "'") || literal[literal.length - 1] !== quote) throw wnError("invalidData", "图片数据格式异常");
+  return literal.slice(1, -1).replace(/\\(?:u[0-9a-f]{4}|x[0-9a-f]{2}|\r?\n|.)/gi, escape => {
+    const token = escape.slice(1);
+    if (token[0] === "u" || token[0] === "x") return String.fromCharCode(parseInt(token.slice(1), 16));
+    const known = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0" };
+    return /\r?\n/.test(token) ? "" : known[token] ?? token;
+  });
+}
+async function wnImages(base, id) {
+  id = wnId(id);
+  const key = base + ":" + id;
+  const cached = wnImageCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.promise;
+  const entry = { expires: Date.now() + 60000, promise: null };
+  entry.promise = (async () => {
+    const body = await wnRequest(base, `/photos-gallery-aid-${id}.html`);
+    const decoded = body.replace(/document\.write(?:ln)?\(\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')\s*\)\s*;?/g, (_, literal) => wnString(literal));
+    const list = /\b(?:var|let|const)\s+imglist\s*=\s*\[([\s\S]*?)\]\s*;/.exec(decoded)?.[1];
+    if (!list) throw wnError("invalidData", "未找到漫画图片列表");
+    const pages = [];
+    const pattern = /\burl\s*:\s*(?:fast_img_host\s*\+\s*)?("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/g;
+    for (const match of list.matchAll(pattern)) {
+      const url = wnString(match[1]);
+      // The reference excludes the site's relative-path bookmark prompt image.
+      if (!/^(?:https?:)?\/\//i.test(url)) continue;
+      pages.push({ id: String(pages.length + 1), url: wnMedia(url, base) });
+    }
+    if (!pages.length) throw wnError("invalidData", "漫画图片列表为空");
+    return pages;
+  })();
+  entry.promise.catch(() => { if (wnImageCache.get(key) === entry) wnImageCache.delete(key); });
+  wnImageCache.delete(key);
+  wnImageCache.set(key, entry);
+  if (wnImageCache.size > 8) wnImageCache.delete(wnImageCache.keys().next().value);
+  return entry.promise;
+}
+async function wnReading(base, id) {
+  const [pages, html] = await Promise.all([wnImages(base, id), wnRequest(base, wnDetailPath(id))]);
+  const title = await wnText(html, "div.userwrap > h2");
+  if (!title) throw wnError("invalidData", "漫画标题缺失");
+  return { title, pages };
+}
+async function wnFolders(base) {
+  const html = await wnRequest(base, "/users-addfav-id-210814.html");
+  const folders = [];
+  for (const option of await wnSelect(html, "option")) {
+    const id = option.attributes.value;
+    if (!id || folders.some(folder => folder.id === id)) continue;
+    folders.push({ id: wnId(id), name: option.text.trim() || id, capabilities: ["delete", "add", "remove"] });
+  }
+  if (!folders.length && !(await wnFirst(html, "select"))) throw wnError("invalidData", "未找到收藏夹");
+  return folders;
+}
+async function wnFavorites(base, folderId, page) {
+  // Preserve the reference route until authenticated evidence establishes otherwise.
+  const html = await wnRequest(base, `/users-users_fav-page-${wnPage(page)}-c-${wnId(folderId)}.html.html`);
+  const items = [];
+  for (const node of await wnSelect(html, "div.asTB")) {
+    const href = await wnAttr(node.html, "div.box_cel.u_listcon > p.l_title > a", "href");
+    const id = /-aid-(\d+)/.exec(href)?.[1];
+    if (!id) continue;
+    const title = await wnText(node.html, "div.box_cel.u_listcon > p.l_title > a");
+    const cover = await wnAttr(node.html, "div.asTBcell.thumb > div > img", "src");
+    const time = (await wnText(node.html, "div.box_cel.u_listcon > p.l_catg > span")).replace("創建時間：", "").trim();
+    const del = await wnAttr(node.html, "div.box_cel.u_listcon > p.alopt > a", "onclick");
+    const favoriteId = /del-id-(\d+)/.exec(del)?.[1];
+    if (!title || !favoriteId) throw wnError("invalidData", "收藏列表格式异常");
+    // The server's local timestamp has no known zone: do not invent addedAt.
+    items.push({ id, title, favoriteId, ...(time ? { subtitle: time } : {}), ...(cover ? { coverUrl: wnMedia(cover, base) } : {}) });
+  }
+  return { items, totalPages: await wnPages(html) };
+}
+async function wnMutation(base, path, body) {
+  const text = await wnRequest(base, path, body, 8000);
+  let data;
+  try { data = JSON.parse(text); } catch (_) { /* Some endpoints return plain text/HTML. */ }
+  if (data && (data.status === false || data.status === 0 || data.success === false || data.success === 0 || data.error)) {
+    throw wnError("requestFailed", "紳士漫畫未能完成收藏操作");
+  }
+}
+async function wnFindFavorites(base, folderId, comicIds) {
+  const remaining = new Set(comicIds.map(wnId));
+  const found = new Map();
+  let page = 1;
+  let total = 1;
+  const deadline = Date.now() + 20000;
+  do {
+    if (Date.now() >= deadline) throw wnError("requestFailed", "收藏列表读取超时，请重试");
+    const result = await wnFavorites(base, folderId, page);
+    total = result.totalPages;
+    for (const item of result.items) if (remaining.delete(item.id)) found.set(item.id, item.favoriteId);
+    page++;
+  } while (remaining.size && page <= total);
+  return found;
+}
+
+defineSource({
+  settings: WN_SETTINGS,
+  readingMode: "gallery",
+  explore: [{ id: "home", title: "首页", target: { kind: "home" } }],
+  favorites: { folders: true, create: true },
+  async getSettings() {
+    const domains = await wnDomains();
+    const base = await wnBase(false);
+    const account = await oho.storage.get("account");
+    return WN_SETTINGS.map(setting => setting.key === "domainSelection"
+      ? { ...setting, options: [{ value: "0", label: "自定义域名" }, ...domains.map(value => ({ value, label: value.replace(/^https:\/\//, "") }))] }
+      : setting.key === "login" ? { ...setting, loggedIn: account?.base === base } : setting);
+  },
+  async onAction({ key, values = {} }) {
+    if (key === "refreshDomains") {
+      const refreshed = await wnRefreshDomains();
+      wnBoot = Promise.resolve();
+      return { message: refreshed ? "域名列表已更新" : "刷新失败，已保留原域名列表" };
+    }
+    if (key === "logout") {
+      await oho.cookies.clear();
+      await oho.storage.remove("account");
+      wnImageCache.clear();
+      return null;
+    }
+    if (key !== "login") throw wnError("unsupported", "未知操作");
+    if (!String(values.username || "").trim() || !values.password) throw wnError("loginRequired", "请输入用户名和密码");
+    const base = await wnBase();
+    const text = await wnRequest(base, "/users-check_login.html", "login_name=" + encodeURIComponent(values.username) + "&login_pass=" + encodeURIComponent(values.password));
+    let data;
+    try { data = JSON.parse(text); } catch (_) { throw wnError("loginRequired", "登录失败"); }
+    if (typeof data.html !== "string" || !data.html.includes("登錄成功")) throw wnError("loginRequired", "登录失败");
+    await oho.storage.set("account", { base });
+    return null;
+  },
+  async onSettingChanged() { wnImageCache.clear(); return null; },
+  async getCategories() {
+    return [...WN_GROUPS.map(([title, names, ids]) => ({ title, items: names.map((name, i) => ({ title: name, target: { kind: "category", path: ids[i] == null ? "/albums.html" : `/albums-index-cate-${ids[i]}.html` } })) })),
+      { title: "排行", items: [{ title: "排行", target: { kind: "ranking" } }] }];
+  },
+  async getListFilters({ target }) {
+    return target.kind === "ranking" ? [{ key: "period", type: "dropdown", label: "排行", default: "day", options: [{ value: "day", label: "日" }, { value: "week", label: "周" }, { value: "month", label: "月" }] }] : [];
+  },
+  async getHome() {
+    const base = await wnBase();
+    const html = await wnRequest(base, "/");
+    const titles = await wnSelect(html, "div.title_sort");
+    const blocks = await wnSelect(html, "div.bodywrap");
+    if (!titles.length || titles.length !== blocks.length) throw wnError("invalidData", "首页格式异常");
+    const sections = [];
+    for (let i = 0; i < titles.length; i++) {
+      const title = (await wnText(titles[i].html, "div.title_h2")).replace(/\s+/g, "");
+      const path = wnAlbumPath(await wnAttr(titles[i].html, "div.r > a", "href"), base);
+      sections.push({ id: path, title, comics: await wnCards(blocks[i].html, base, "div.gallary_wrap > ul.cc > li"), more: { kind: "category", path } });
+    }
+    return { sections };
+  },
+  async getList({ target, page, filters = {} }) {
+    const base = await wnBase();
+    wnPage(page);
+    let path;
+    if (target.kind === "ranking") {
+      const period = filters.period || "day";
+      if (!["day", "week", "month"].includes(period)) throw wnError("invalidData", "无效的排行周期");
+      path = `/albums-favorite_ranking-page-${page}-type-${period}.html`;
+    } else if (target.kind === "category") {
+      const original = wnAlbumPath(target.path, base).replace(/-page-\d+/g, "");
+      const suffix = original.slice(7, -5).replace(/^-index/, "");
+      path = `/albums-index-page-${page}${suffix}.html`;
+    } else { throw wnError("invalidData", "无效的分类"); }
+    const html = await wnRequest(base, path);
+    return { items: await wnCards(html, base), totalPages: await wnPages(html) };
+  },
+  async search({ query, page }) {
+    const base = await wnBase();
+    const html = await wnRequest(base, `/search/?q=${encodeURIComponent(query)}&f=_all&s=create_time_DESC&syn=yes&p=${wnPage(page)}`);
+    const items = await wnCards(html, base);
+    const count = (await wnText(html, "p.result > b")).replace(/,/g, "");
+    return { items, ...(/^\d+$/.test(count) ? { totalPages: Math.max(1, Math.ceil(Number(count) / 24)) } : {}) };
+  },
+  async getComic({ comicId }) {
+    const base = await wnBase();
+    const html = await wnRequest(base, wnDetailPath(comicId));
+    const title = await wnText(html, "div.userwrap > h2");
+    if (!title) throw wnError("invalidData", "漫画详情格式异常");
+    const series = !!(await wnFirst(html, "#sr_pub"));
+    const labels = await wnSelect(html, "div.asTBcell.uwconn > label");
+    const tags = [];
+    for (const [index, group, kind] of [[1, series ? "章節" : "頁數", "tag"], [0, "分類", "category"]]) {
+      const name = labels[index]?.text.split(/[：:]/).slice(1).join("：").trim();
+      if (name) tags.push({ kind, group, name, ...(kind !== "metadata" ? { searchQuery: name } : {}) });
+    }
+    for (const tag of await wnSelect(html, "div.asTBcell.uwconn a.tagshow")) {
+      const name = tag.text.trim();
+      if (name) tags.push({ kind: "genre", group: "標籤", name, searchQuery: name });
+    }
+    const uploader = await wnText(html, "div.asTBcell.uwuinfo > a > p");
+    if (uploader) tags.push({ kind: "metadata", group: "上傳者", name: uploader });
+    const paragraphs = await wnSelect(html, "div.asTBcell.uwconn > p");
+    const description = paragraphs.map(node => node.text.trim()).filter(Boolean).join("\n");
+    const cover = await wnAttr(html, "div.userwrap > div.asTB > div.asTBcell.uwthumb > img", "src");
+    return { id: wnId(comicId), title, readingMode: series ? "chapters" : "gallery", tags, description, ...(cover ? { coverUrl: wnMedia(cover, base) } : {}) };
+  },
+  async getChapters({ comicId, cursor = null }) {
+    const base = await wnBase();
+    const id = wnId(comicId);
+    const { page, offset, seen: previous } = wnCursor(cursor, base, id, "chapters");
+    const html = await wnRequest(base, wnDetailPath(id, page));
+    const seen = new Set(previous);
+    const items = [];
+    for (const node of await wnSelect(html, "a[data-chid]")) {
+      const chapter = wnId(node.attributes["data-chid"]);
+      if (seen.has(chapter)) continue;
+      seen.add(chapter);
+      items.push({ id: chapter, title: node.text.trim() || chapter, order: offset + items.length + 1 });
+    }
+    const totalPages = await wnPages(html);
+    if (!items.length && (page === 1 || page < totalPages)) throw wnError("invalidData", "章节目录为空或重复");
+    return { items, totalPages, nextCursor: items.length && page < totalPages ? wnNext(base, id, page + 1, offset + items.length, "chapters", [...seen]) : null };
+  },
+  async getGallery({ comicId }) {
+    const base = await wnBase();
+    return wnReading(base, wnId(comicId));
+  },
+  async getChapter({ comicId, chapterId }) {
+    wnId(comicId);
+    const base = await wnBase();
+    return wnReading(base, wnId(chapterId));
+  },
+  async resolveImage({ comicId, chapterId, pageIndex }) {
+    const pages = await wnImages(await wnBase(), chapterId || comicId);
+    if (!Number.isSafeInteger(pageIndex) || !pages[pageIndex]) throw wnError("notFound", "图片页不存在");
+    return { url: pages[pageIndex].url };
+  },
+  async getThumbnails({ comicId, cursor = null }) {
+    const base = await wnBase();
+    const id = wnId(comicId);
+    const { page, offset } = wnCursor(cursor, base, id, "thumbnails");
+    const html = await wnRequest(base, wnDetailPath(id, page));
+    if (await wnFirst(html, "#sr_pub")) return { items: [], nextCursor: null };
+    const items = [];
+    for (const node of await wnSelect(html, "li.gallary_item")) {
+      const img = await wnFirst(node.html, "div.pic_box.tb > a > img");
+      if (!img) continue;
+      const label = await wnText(node.html, "span.name");
+      const number = /^\d+$/.test(label) ? Number(label) : Number(/_(\d+)$/.exec(img.attributes.alt || "")?.[1]);
+      if (!Number.isSafeInteger(number) || number < 1) throw wnError("invalidData", "缩略图页码缺失");
+      items.push({ id: String(number), pageIndex: number - 1, image: { url: wnMedia(img.attributes.src, base) } });
+    }
+    const total = await wnPages(html);
+    return { items, nextCursor: items.length && page < total ? wnNext(base, id, page + 1, offset + items.length, "thumbnails") : null };
+  },
+  async getFavoriteFolders() { return wnFolders(await wnAuthBase()); },
+  async getFavoriteComics({ folderId, page }) { return wnFavorites(await wnAuthBase(), folderId, page); },
+  async createFavoriteFolder({ name }) {
+    const base = await wnAuthBase();
+    const before = await wnFolders(base);
+    await wnMutation(base, "/users-favc_save-id.html", "favc_name=" + encodeURIComponent(name));
+    const after = await wnFolders(base);
+    const created = after.find(folder => folder.name === name && !before.some(old => old.id === folder.id));
+    if (!created) throw wnError("outcomeUnknown", "未能确认收藏夹创建结果，请刷新列表");
+    return { id: created.id };
+  },
+  async deleteFavoriteFolder({ folderId }) {
+    const base = await wnAuthBase();
+    await wnMutation(base, `/users-favclass_del-id-${wnId(folderId)}.html?ajax=true&_t=${Math.random()}`);
+    if ((await wnFolders(base)).some(folder => folder.id === folderId)) throw wnError("outcomeUnknown", "未能确认收藏夹删除结果");
+    return null;
+  },
+  async addFavorite({ folderId, comicIds }) {
+    const base = await wnAuthBase();
+    wnId(folderId);
+    const existing = await wnFindFavorites(base, folderId, comicIds);
+    for (const id of comicIds.map(wnId)) if (!existing.has(id)) {
+      await wnMutation(base, `/users-save_fav-id-${id}.html`, "favc_id=" + encodeURIComponent(folderId));
+    }
+    const confirmed = await wnFindFavorites(base, folderId, comicIds);
+    if (comicIds.some(id => !confirmed.has(id))) throw wnError("outcomeUnknown", "未能确认收藏结果，请刷新列表");
+    return null;
+  },
+  async removeFavorite({ folderId, comicIds }) {
+    const base = await wnAuthBase();
+    const existing = await wnFindFavorites(base, folderId, comicIds);
+    for (const favoriteId of existing.values()) {
+      await wnMutation(base, `/users-fav_del-id-${wnId(favoriteId)}.html?ajax=true&_t=${Math.random()}`);
+    }
+    const remaining = await wnFindFavorites(base, folderId, comicIds);
+    if (remaining.size) throw wnError("outcomeUnknown", "未能确认移除结果，请刷新列表");
+    return null;
+  },
+});

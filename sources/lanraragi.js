@@ -19,7 +19,7 @@ const sorts = [
 ];
 
 const settings = [
-  { key: "baseUrl", type: "textfield", label: "服务器地址", default: "" },
+  { key: "baseUrl", type: "textfield", label: "服务器地址", default: "", address: { allowPath: true } },
   { key: "apiKey", type: "textfield", label: "API Key", secret: true },
   { key: "connect", type: "button", label: "测试连接", actionLabel: "测试" },
 ];
@@ -38,7 +38,8 @@ function fail(code, message) {
   throw new oho.Error(code, message);
 }
 
-// Small HTTP URL parser: the host does not promise a WHATWG URL global.
+// Parse origin/path for same-server image checks; address input is normalized by the host.
+// The host does not promise a WHATWG URL global.
 function parseHttpUrl(value) {
   if (typeof value !== "string" || /[\s\\\x00-\x1f\x7f]/.test(value)) return null;
   const match = /^(https?):\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]+))?(\/[^#]*)?$/i.exec(value);

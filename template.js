@@ -22,6 +22,12 @@ const settings = [
   },
   { key: "highQuality", type: "switch", label: "High quality", default: true },
   { key: "token", type: "textfield", label: "Access token", secret: true },
+  // A server-address textfield can declare address:{allowPath:false} (or true
+  // for deployment paths). The host accepts bare hosts or HTTP(S) URLs, adds
+  // HTTPS when omitted, normalizes before saving and settings.get, and rejects
+  // credentials/query/fragment/invalid paths in the editor without network I/O.
+  // Empty default means unconfigured; explicitly saving an empty address fails.
+  // Keep site-specific constraints in the source, not generic URL parsing.
   { key: "test", type: "button", label: "Test plugin", icon: "check" },
   // Account login alternative: declare credential fields as usual, then add
   // {key:'login',type:'button',label:'Login',role:'login',loggedIn:false,

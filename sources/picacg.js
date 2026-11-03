@@ -17,7 +17,7 @@ const PICA_SORTS = [
 ];
 const PICA_SORT = { key: "sort", type: "dropdown", label: "排序", default: "dd", options: PICA_SORTS };
 const PICA_SETTINGS = [
-  { key: "base_url", type: "textfield", label: "API地址", default: PICA_API },
+  { key: "base_url", type: "textfield", label: "API地址", default: PICA_API, address: { allowPath: true } },
   { key: "imageQuality", type: "dropdown", label: "图片质量", default: "original", options: ["original", "medium", "low"].map(value => ({ value, label: value })) },
   { key: "appChannel", type: "dropdown", label: "分流", default: "3", options: ["1", "2", "3"].map(value => ({ value, label: value })) },
   { key: "favoriteSort", type: "dropdown", label: "收藏排序", default: "dd", options: PICA_SORTS.slice(0, 2) },
@@ -74,13 +74,10 @@ function picaMedia(value) {
   return url;
 }
 async function picaBase() {
-  return String((await oho.settings.get("base_url")) || PICA_API).trim().replace(/\/+$/, "");
+  return (await oho.settings.get("base_url")) || PICA_API;
 }
 async function picaConfig() {
   const base = await picaBase();
-  if (!/^https?:\/\/[a-z0-9.-]+(?::[0-9]+)?(?:\/[^\s?#@\\]*)?$/i.test(base)) {
-    throw picaError("invalidData", "API地址无效");
-  }
   const quality = (await oho.settings.get("imageQuality")) || "original";
   const channel = (await oho.settings.get("appChannel")) || "3";
   if (!["original", "medium", "low"].includes(quality) || !["1", "2", "3"].includes(channel)) throw picaError("invalidData", "无效的哔咔设置");
@@ -277,7 +274,6 @@ defineSource({
   settings: PICA_SETTINGS, explore: PICA_EXPLORE, searchFilters: [PICA_SORT],
   favorites: { folders: false, create: false, membership: "single" },
   async getSettings() {
-    // Keep settings editable even after the user saves an invalid API address.
     const base = await picaBase();
     await picaAuthStore;
     const session = await oho.secrets.get("session");
