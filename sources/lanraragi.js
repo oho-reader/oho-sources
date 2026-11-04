@@ -215,6 +215,7 @@ function toComic(item, config) {
       item.arcid +
       "/thumbnail",
     tags,
+    listSubtitleTagGroups: ["artist", "group"],
     description: description || null,
     footer: listInfo.join(" | ") || null,
     ...(added && Number.isFinite(added.getTime()) ? { addedAt: added.toISOString() } : {}),
