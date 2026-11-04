@@ -53,13 +53,12 @@ const comic = {
   // Optional listSubtitleTagGroup:'作者': all lists use that group's translated
   // tag labels joined with '、', hiding the subtitle if no tags match.
   // Detail still uses subtitle. null restores the default list subtitle.
-  // Optional listHiddenTagGroups:['文件类型']: hide these groups in lists only;
-  // detail retains them. []/null clears, omission preserves the snapshot.
   footer: "174 likes", // Optional plain text for source lists; library pages replace it.
   // Optional corner label: badge:{text:'English',tagGroup:'language'}.
   // tagGroup hides matching tags ONLY while this badge is shown in a list.
   // Omit/null hides the source-list badge; library pages show the source name.
-  // subtitle/footer/badge/rating/tags are retained in snapshots; null clears, omission preserves.
+  // List responses own their snapshots. Details may inherit list fields, never update lists.
+  // Within details, null clears optional fields and omission preserves previous detail/list input.
   rating: { value: 4.5, max: 5 }, // Enables five stars in source lists: value/max*5, including partial stars.
   // Omit/null rating to hide stars. List rows don't show numbers or rating counts.
   coverUrl: "https://example.org/cover.jpg", // null clears the saved URL.

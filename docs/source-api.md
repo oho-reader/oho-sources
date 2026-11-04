@@ -64,7 +64,6 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
   id: "42", title: "Title", // 必需且非空；漫画身份为 (sourceId, id)
   subtitle: "Original title", // 可选；副标题，不替代 title；可由 source 填作者等信息
   listSubtitleTagGroup: "artist", // 可选；列表改用该组标签的译名，以「、」连接；无匹配则隐藏，不回退 subtitle
-  listHiddenTagGroups: ["页数", "文件类型"], // 可选；仅隐藏列表中的这些标签组，详情保留
   footer: "174 likes", // 可选；列表底部纯文本，文案由 source 决定；不解释 HTML
   badge: {text: "English", tagGroup: "language"}, // 可选；右下角标识；text 必须非空，tagGroup 可省略
   rating: {value: 4.25, max: 5, count: 123}, // 可选；count 可省略，非负整数
@@ -83,7 +82,8 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
   description: "...", status: "ongoing", // 可选；status 为站点状态文本
   related: [{id: "43", title: "Related", coverUrl: "https://example.org/43.jpg"}], // 详情可选
 }
-// 字段省略：保留已有值。明确 null：清空可选字段。
+// 列表响应形成独立快照；详情可继承传入的列表摘要，但不能反向更新列表或其他列表上下文。
+// 详情合并中字段省略：保留已有详情值或传入列表值。明确 null：清空可选字段。
 // kind/name：必需的非空字符串；kind 表示语义，不决定详情页分组。
 // group：可选非空字符串，由 source 自行定义显示名称，例如作者、题材、artist、parody。
 // 详情页按 group 首次出现顺序分组，组内保持返回顺序；省略 group 的项目归入「标签」。
@@ -233,8 +233,8 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 
 ## 元数据快照与 EHTag 翻译
 
-- subtitle、listSubtitleTagGroup、listHiddenTagGroups、footer、badge、rating、readingMode 与 tags 属于 Comic 快照：列表、详情及本地收藏/历史/稍后阅读沿用。rating.value/max 为有限数值，max>0、0<=value<=max，count 若有为非负整数；不从星图猜测评价人数。省略字段保留已有值，null 清空可选元数据；详情更新同样遵守此规则。
-- 纵向漫画行统一为封面及收藏/阅读进度角标、标题、副标题、标签、星级、底部文本与右下角标识。副标题默认使用 subtitle，不自动从作者标签补齐；声明 listSubtitleTagGroup 时，所有列表改为显示该组标签的译名（未命中或关闭翻译则用原文），以「、」连接，无匹配则隐藏；详情仍用 subtitle。listSubtitleTagGroup 为可选非空字符串，null 恢复默认。listHiddenTagGroups 为非空字符串数组，省略保留快照，[] 或 null 清空；仅从列表标签区隐藏对应组，详情及标签搜索不变，与 badge.tagGroup 的隐藏规则叠加。标签保留 source 顺序，按剩余空间显示一至两行。标题固定 14px、1.2 行高，列表标签固定 11px，仍遵循系统文字缩放；一行标签仍放不下时条目增高。缺失分区隐藏，不额外请求详情补齐。
+- title、coverUrl、subtitle、listSubtitleTagGroup、footer、badge、rating、readingMode 与 tags 属于当前上下文的 Comic 快照。每个列表保存自己的完整摘要，不按漫画身份从其他列表或详情缓存覆盖。列表摘要单向传入详情；加载详情不改写已有列表。收藏、历史、稍后阅读及下载保存各自业务操作时的快照；收藏状态、下载状态和阅读进度仍独立同步。显式刷新信息可替换持久业务快照，但不改写源浏览列表。rating.value/max 为有限数值，max>0、0<=value<=max，count 若有为非负整数；不从星图猜测评价人数。省略字段保留已有值，null 清空可选元数据；详情更新同样遵守此规则。
+- 纵向漫画行统一为封面及收藏/阅读进度角标、标题、副标题、标签、星级、底部文本与右下角标识。副标题默认使用 subtitle，不自动从作者标签补齐；声明 listSubtitleTagGroup 时，所有列表改为显示该组标签的译名（未命中或关闭翻译则用原文），以「、」连接，无匹配则隐藏；详情仍用 subtitle。listSubtitleTagGroup 为可选非空字符串，null 恢复默认。标签保留 source 顺序，按剩余空间显示一至两行。标题固定 14px、1.2 行高，列表标签固定 11px，仍遵循系统文字缩放；一行标签仍放不下时条目增高。缺失分区隐藏，不额外请求详情补齐。
 - 搜索、分类和探索列表中，提供 rating 即启用五颗星，按 value/max×5 连续填充（可显示部分星），无 rating 时隐藏；不显示数值或评价人数。星级位于标签下方、footer 上方。详情和横向推荐不改变评分样式，收藏/历史/本地/稍后阅读/下载任务不显示星级。
 - Source 浏览列表使用 footer 及 badge；badge 为 `{text,tagGroup?}`，text 和非 null 的 tagGroup 都须为非空字符串。不提供 badge 时右下角隐藏，不自动显示源名。显示 badge 时仅从该列表标签区隐藏 group 等于 tagGroup 的标签，完整 tags、详情及搜索能力不变。应用不从语言等标签自动推导 badge。例如 EH 用语言作 badge，详情仍保留语言标签。
 - 收藏底部改为收藏日期与来源标识，历史/本地/稍后阅读只显示来源标识，下载任务为任务状态与来源标识；这些页面覆盖 source badge，不使用其标签去重规则。footer、badge 可省略/null，省略保留快照、null 清空；仅为展示信息，不提供点赞等动作。
