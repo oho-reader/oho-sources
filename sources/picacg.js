@@ -6,53 +6,143 @@
   "apiVersion": 1
 }
 */
-// Independent Oho adapter. Protocol/behavior reference: venera-configs Picacg 1.0.6,
-// commit a04e05591f7832f7166d6660546613c114d6738a. No Venera host code is used.
+/// <reference path="../oho.js" />
+
+// Site configuration
 const PICA_API = "https://picaapi.picacomic.com";
 const PICA_KEY = "C69BAF41DA5ABD1FFEDC6D2FEA56B";
-const PICA_SIGN_KEY = '~d}$Q7$eIni=V)9\\RK/P.RM4;9[7|@/CA}b~OW!3?EV`:<>M7pddUBL5n|0/*Cn';
+const PICA_SIGN_KEY = "~d}$Q7$eIni=V)9\\RK/P.RM4;9[7|@/CA}b~OW!3?EV`:<>M7pddUBL5n|0/*Cn";
 const PICA_SORTS = [
-  { value: "dd", label: "新到旧" }, { value: "da", label: "旧到新" },
-  { value: "ld", label: "最多喜欢" }, { value: "vd", label: "最多指名" },
+  { value: "dd", label: "新到旧" },
+  { value: "da", label: "旧到新" },
+  { value: "ld", label: "最多喜欢" },
+  { value: "vd", label: "最多指名" },
 ];
-const PICA_SORT = { key: "sort", type: "dropdown", label: "排序", default: "dd", options: PICA_SORTS };
+/** @type {Filter} */
+const PICA_SORT = {
+  key: "sort",
+  type: "dropdown",
+  label: "排序",
+  default: "dd",
+  options: PICA_SORTS,
+};
+/** @type {Setting[]} */
 const PICA_SETTINGS = [
-  { key: "base_url", type: "textfield", label: "API地址", default: PICA_API, address: { allowPath: true } },
-  { key: "imageQuality", type: "dropdown", label: "图片质量", default: "original", options: ["original", "medium", "low"].map(value => ({ value, label: value })) },
-  { key: "appChannel", type: "dropdown", label: "分流", default: "3", options: ["1", "2", "3"].map(value => ({ value, label: value })) },
-  { key: "favoriteSort", type: "dropdown", label: "收藏排序", default: "dd", options: PICA_SORTS.slice(0, 2) },
+  {
+    key: "base_url",
+    type: "textfield",
+    label: "API地址",
+    default: PICA_API,
+    address: { allowPath: true },
+  },
+  {
+    key: "imageQuality",
+    type: "dropdown",
+    label: "图片质量",
+    default: "original",
+    options: ["original", "medium", "low"].map((value) => ({ value, label: value })),
+  },
+  {
+    key: "appChannel",
+    type: "dropdown",
+    label: "分流",
+    default: "3",
+    options: ["1", "2", "3"].map((value) => ({ value, label: value })),
+  },
+  {
+    key: "favoriteSort",
+    type: "dropdown",
+    label: "收藏排序",
+    default: "dd",
+    options: PICA_SORTS.slice(0, 2),
+  },
   { key: "email", type: "textfield", label: "邮箱" },
   { key: "password", type: "textfield", label: "密码", secret: true },
-  { key: "login", type: "button", label: "登录", role: "login", loggedIn: false, form: ["email", "password"], registerUrl: "https://manhuabika.com/pregister/?" },
+  {
+    key: "login",
+    type: "button",
+    label: "登录",
+    role: "login",
+    loggedIn: false,
+    form: ["email", "password"],
+    registerUrl: "https://manhuabika.com/pregister/?",
+  },
   { key: "logout", type: "button", label: "注销", role: "logout" },
 ];
 const PICA_CATEGORIES = [
-  "大家都在看", "大濕推薦", "那年今天", "官方都在看", "嗶咔漢化", "全彩", "長篇", "同人", "短篇",
-  "圓神領域", "碧藍幻想", "CG雜圖", "英語 ENG", "生肉", "純愛", "百合花園", "耽美花園", "偽娘哲學",
-  "後宮閃光", "扶他樂園", "單行本", "姐姐系", "妹妹系", "SM", "性轉換", "足の恋", "人妻", "NTR",
-  "強暴", "非人類", "艦隊收藏", "Love Live", "SAO 刀劍神域", "Fate", "東方", "WEBTOON", "禁書目錄", "歐美", "Cosplay", "重口地帶",
+  "大家都在看",
+  "大濕推薦",
+  "那年今天",
+  "官方都在看",
+  "嗶咔漢化",
+  "全彩",
+  "長篇",
+  "同人",
+  "短篇",
+  "圓神領域",
+  "碧藍幻想",
+  "CG雜圖",
+  "英語 ENG",
+  "生肉",
+  "純愛",
+  "百合花園",
+  "耽美花園",
+  "偽娘哲學",
+  "後宮閃光",
+  "扶他樂園",
+  "單行本",
+  "姐姐系",
+  "妹妹系",
+  "SM",
+  "性轉換",
+  "足の恋",
+  "人妻",
+  "NTR",
+  "強暴",
+  "非人類",
+  "艦隊收藏",
+  "Love Live",
+  "SAO 刀劍神域",
+  "Fate",
+  "東方",
+  "WEBTOON",
+  "禁書目錄",
+  "歐美",
+  "Cosplay",
+  "重口地帶",
 ];
+/** @type {ExploreEntry[]} */
 const PICA_EXPLORE = [
   { id: "random", title: "随机", target: { kind: "random" } },
   { id: "latest", title: "最新", target: { kind: "latest" } },
 ];
+// Serialized session persistence and per-comic favorite writes
 let picaRelogin = null;
 let picaAuthEpoch = 0;
 let picaAuthStore = Promise.resolve();
 const picaWrites = new Map();
-function picaError(code, message) { return new oho.Error(code, message); }
+// Validation and media descriptors
+function picaError(code, message) {
+  return new oho.Error(code, message);
+}
 function picaObject(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw picaError("invalidData", "哔咔返回了无效数据");
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw picaError("invalidData", "哔咔返回了无效数据");
   return value;
 }
 function picaArray(value) {
   if (!Array.isArray(value)) throw picaError("invalidData", "哔咔返回了无效列表");
   return value;
 }
-function picaText(value) { return typeof value === "string" && value.trim() ? value.trim() : null; }
-function picaCount(value) { return Number.isSafeInteger(value) && value >= 0 ? value : null; }
+function picaText(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+function picaCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
 function picaId(value) {
-  if (typeof value !== "string" || !/^[a-f0-9]{24}$/i.test(value)) throw picaError("invalidData", "无效的哔咔编号");
+  if (typeof value !== "string" || !/^[a-f0-9]{24}$/i.test(value))
+    throw picaError("invalidData", "无效的哔咔编号");
   return value;
 }
 function picaPage(page) {
@@ -63,16 +153,24 @@ function picaPaged(value) {
   const data = picaObject(value);
   const pages = picaCount(data.pages);
   const docs = picaArray(data.docs);
-  if (pages === null || (pages === 0 && docs.length)) throw picaError("invalidData", "哔咔未返回有效的总页数");
+  if (pages === null || (pages === 0 && docs.length))
+    throw picaError("invalidData", "哔咔未返回有效的总页数");
   return { docs, pages: Math.max(1, pages) };
 }
 function picaMedia(value) {
   const media = picaObject(value);
-  if (!picaText(media.fileServer) || !picaText(media.path)) throw picaError("invalidData", "哔咔图片地址缺失");
+  if (!picaText(media.fileServer) || !picaText(media.path))
+    throw picaError("invalidData", "哔咔图片地址缺失");
   const url = media.fileServer.replace(/\/+$/, "") + "/static/" + media.path.replace(/^\/+/, "");
-  if (!/^https?:\/\/[^\s/@?#]+(?:\/[^\s]*)?$/i.test(url)) throw picaError("invalidData", "无效的哔咔图片地址");
+  if (!/^https?:\/\/[^\s/@?#]+(?:\/[^\s]*)?$/i.test(url))
+    throw picaError("invalidData", "无效的哔咔图片地址");
   return url;
 }
+function picaImageRequest(url) {
+  return { url, headers: { "user-agent": "okhttp/3.8.1" } };
+}
+
+// Signed requests and authenticated sessions
 async function picaBase() {
   return (await oho.settings.get("base_url")) || PICA_API;
 }
@@ -80,12 +178,14 @@ async function picaConfig() {
   const base = await picaBase();
   const quality = (await oho.settings.get("imageQuality")) || "original";
   const channel = (await oho.settings.get("appChannel")) || "3";
-  if (!["original", "medium", "low"].includes(quality) || !["1", "2", "3"].includes(channel)) throw picaError("invalidData", "无效的哔咔设置");
+  if (!["original", "medium", "low"].includes(quality) || !["1", "2", "3"].includes(channel))
+    throw picaError("invalidData", "无效的哔咔设置");
   return { base, quality, channel, epoch: picaAuthEpoch, deadline: Date.now() + 24000 };
 }
 function picaStoreSession(config, session) {
   const pending = picaAuthStore.then(async () => {
-    if (config && config.epoch !== picaAuthEpoch) throw picaError("cancelled", "登录状态已改变，请重试");
+    if (config && config.epoch !== picaAuthEpoch)
+      throw picaError("cancelled", "登录状态已改变，请重试");
     if (session === null) await oho.secrets.remove("session");
     else await oho.secrets.set("session", session);
   });
@@ -96,12 +196,13 @@ async function picaSession(config) {
   await picaAuthStore;
   if (config.epoch !== picaAuthEpoch) throw picaError("cancelled", "登录状态已改变，请重试");
   const session = await oho.secrets.get("session");
-  if (!session || session.base !== config.base || !picaText(session.token)) throw picaError("loginRequired", "请先登录哔咔");
+  if (!session || session.base !== config.base || !picaText(session.token))
+    throw picaError("loginRequired", "请先登录哔咔");
   return session;
 }
 async function picaHeaders(config, path, method, token) {
   // Nonces identify requests, not encryption keys. Match the UUID-v4 wire shape.
-  const nonce = "xxxxxxxxxxxx4xxxyxxxxxxxxxxxxxxx".replace(/[xy]/g, c => {
+  const nonce = "xxxxxxxxxxxx4xxxyxxxxxxxxxxxxxxx".replace(/[xy]/g, (c) => {
     const n = Math.floor(Math.random() * 16);
     return (c === "y" ? (n & 3) | 8 : n).toString(16);
   });
@@ -110,11 +211,22 @@ async function picaHeaders(config, path, method, token) {
   const key = await oho.crypto.encode(PICA_SIGN_KEY);
   const signature = await oho.crypto.decode(await oho.crypto.hmacSha256({ bytes, key }), "hex");
   return {
-    "api-key": PICA_KEY, accept: "application/vnd.picacomic.com.v1+json",
-    "app-channel": config.channel, authorization: token || "", time, nonce, signature,
-    "app-version": "2.2.1.3.3.4", "app-uuid": "defaultUuid", "image-quality": config.quality,
-    "app-platform": "android", "app-build-version": "45", "Content-Type": "application/json; charset=UTF-8",
-    "user-agent": "okhttp/3.8.1", version: "v1.5.4", http_client: "dart:io",
+    "api-key": PICA_KEY,
+    accept: "application/vnd.picacomic.com.v1+json",
+    "app-channel": config.channel,
+    authorization: token || "",
+    time,
+    nonce,
+    signature,
+    "app-version": "2.2.1.3.3.4",
+    "app-uuid": "defaultUuid",
+    "image-quality": config.quality,
+    "app-platform": "android",
+    "app-build-version": "45",
+    "Content-Type": "application/json; charset=UTF-8",
+    "user-agent": "okhttp/3.8.1",
+    version: "v1.5.4",
+    http_client: "dart:io",
   };
 }
 async function picaRaw(config, path, method, body, token) {
@@ -122,18 +234,35 @@ async function picaRaw(config, path, method, body, token) {
   if (config.epoch !== picaAuthEpoch) throw picaError("cancelled", "登录状态已改变，请重试");
   const remaining = config.deadline - Date.now();
   if (remaining < 1) throw picaError("requestFailed", "哔咔请求超时，请重试");
-  const response = await oho.http.request({ url: config.base + "/" + path, method, headers,
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }), responseType: "text", timeoutMs: Math.min(5000, remaining) });
+  const response = await oho.http.request({
+    url: config.base + "/" + path,
+    method,
+    headers,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    responseType: "text",
+    timeoutMs: Math.min(5000, remaining),
+  });
   if (config.epoch !== picaAuthEpoch) throw picaError("cancelled", "登录状态已改变，请重试");
   if (response.status !== 200) {
-    const error = picaError(response.status === 401 ? "loginRequired" : response.status === 404 ? "notFound" : "requestFailed",
-      response.status === 401 ? "登录已过期，请重新登录" : "哔咔请求失败（HTTP " + response.status + "）");
+    const error = picaError(
+      response.status === 401
+        ? "loginRequired"
+        : response.status === 404
+          ? "notFound"
+          : "requestFailed",
+      response.status === 401
+        ? "登录已过期，请重新登录"
+        : "哔咔请求失败（HTTP " + response.status + "）",
+    );
     error.rejected = response.status >= 400 && response.status < 500;
     throw error;
   }
   let parsed;
-  try { parsed = JSON.parse(response.body); }
-  catch (_) { throw picaError("invalidData", "哔咔未返回有效 JSON"); }
+  try {
+    parsed = JSON.parse(response.body);
+  } catch (_) {
+    throw picaError("invalidData", "哔咔未返回有效 JSON");
+  }
   const result = picaObject(parsed);
   if (result.code !== undefined && result.code !== 200) {
     const error = picaError("requestFailed", "哔咔拒绝了请求");
@@ -155,8 +284,9 @@ async function picaRead(config, path, body) {
   // Advanced search is read-only POST; only reads use this retry path.
   const method = body === undefined ? "GET" : "POST";
   const session = await picaSession(config);
-  try { return await picaRaw(config, path, method, body, session.token); }
-  catch (error) {
+  try {
+    return await picaRaw(config, path, method, body, session.token);
+  } catch (error) {
     if (error.code !== "loginRequired") throw error;
     let current = await picaSession(config);
     if (current.token === session.token) {
@@ -164,31 +294,48 @@ async function picaRead(config, path, body) {
         picaRelogin = picaLogin(config, session.email, session.password);
       }
       const pending = picaRelogin;
-      try { current = await pending; }
-      finally { if (picaRelogin === pending) picaRelogin = null; }
+      try {
+        current = await pending;
+      } finally {
+        if (picaRelogin === pending) picaRelogin = null;
+      }
     }
     return picaRaw(config, path, method, body, current.token);
   }
 }
+// Comic snapshots, pagination and chapter directories
 function picaTags(values, group, kind = "genre", param) {
-  return (Array.isArray(values) ? values : []).filter(v => picaText(v)).map(name => ({
-    kind, group, name,
-    ...(param ? { listTarget: { kind: "category", param, name } } : { searchQuery: name }),
-  }));
+  return (Array.isArray(values) ? values : [])
+    .filter((v) => picaText(v))
+    .map((name) => ({
+      kind,
+      group,
+      name,
+      ...(param ? { listTarget: { kind: "category", param, name } } : { searchQuery: name }),
+    }));
 }
 function picaComic(value) {
   const data = picaObject(value);
   const title = picaText(data.title);
   if (!title) throw picaError("invalidData", "哔咔漫画标题缺失");
-  const pages = picaCount(data.pagesCount), likes = picaCount(data.totalLikes ?? data.likesCount);
-  const footer = [pages === null ? null : pages + "P", likes === null ? null : likes + " likes"].filter(v => v !== null).join(" | ");
-  return { id: picaId(data._id), title, subtitle: picaText(data.author), coverUrl: picaMedia(data.thumb),
+  const pages = picaCount(data.pagesCount),
+    likes = picaCount(data.totalLikes ?? data.likesCount);
+  const footer = [pages === null ? null : pages + "P", likes === null ? null : likes + " likes"]
+    .filter((v) => v !== null)
+    .join(" | ");
+  return {
+    id: picaId(data._id),
+    title,
+    subtitle: picaText(data.author),
+    coverUrl: picaMedia(data.thumb),
     footer: footer || null,
-    tags: [...picaTags(data.tags, "标签"), ...picaTags(data.categories, "分类", "category", "c")] };
+    tags: [...picaTags(data.tags, "标签"), ...picaTags(data.categories, "分类", "category", "c")],
+  };
 }
 function picaSort(filters = {}) {
   const value = filters.sort || "dd";
-  if (!PICA_SORTS.some(sort => sort.value === value)) throw picaError("invalidData", "无效的排序选项");
+  if (!PICA_SORTS.some((sort) => sort.value === value))
+    throw picaError("invalidData", "无效的排序选项");
   return value;
 }
 async function picaAllPages(config, path, key) {
@@ -197,12 +344,17 @@ async function picaAllPages(config, path, key) {
   const docs = initial.docs.slice();
   // Bounded concurrency; drain a failed batch before returning an error.
   for (let page = 2; page <= initial.pages; page += 4) {
-    const results = await Promise.allSettled(Array.from({ length: Math.min(4, initial.pages - page + 1) }, (_, i) => picaRead(config, path + (page + i))));
-    const failure = results.find(result => result.status === "rejected");
+    const results = await Promise.allSettled(
+      Array.from({ length: Math.min(4, initial.pages - page + 1) }, (_, i) =>
+        picaRead(config, path + (page + i)),
+      ),
+    );
+    const failure = results.find((result) => result.status === "rejected");
     if (failure) throw failure.reason;
     for (const result of results) {
       const next = picaPaged(result.value[key]);
-      if (next.pages !== initial.pages) throw picaError("invalidData", "哔咔分页数据已改变，请刷新");
+      if (next.pages !== initial.pages)
+        throw picaError("invalidData", "哔咔分页数据已改变，请刷新");
       docs.push(...next.docs);
     }
   }
@@ -213,72 +365,109 @@ async function picaEpisodes(config, id) {
   // within the shared request deadline rather than returning a false cursor.
   const { docs } = await picaAllPages(config, "comics/" + id + "/eps?page=", "eps");
   const seen = new Set();
-  return docs.map(value => {
-    const ep = picaObject(value), order = picaCount(ep.order);
-    if (order === null || seen.has(order) || !picaText(ep.title)) throw picaError("invalidData", "哔咔章节数据无效");
-    seen.add(order);
-    // The reading endpoint accepts order, not _id or a renumbered position.
-    return { id: String(order), title: ep.title, order };
-  }).sort((a, b) => a.order - b.order);
+  return docs
+    .map((value) => {
+      const ep = picaObject(value),
+        order = picaCount(ep.order);
+      if (order === null || seen.has(order) || !picaText(ep.title))
+        throw picaError("invalidData", "哔咔章节数据无效");
+      seen.add(order);
+      // The reading endpoint accepts order, not _id or a renumbered position.
+      return { id: String(order), title: ep.title, order };
+    })
+    .sort((a, b) => a.order - b.order);
 }
+// Favorite state and guarded toggle writes
 async function picaState(config, comicId) {
   const comic = picaObject((await picaRead(config, "comics/" + comicId)).comic);
   return typeof comic.isFavourite === "boolean" ? comic.isFavourite : null;
 }
 async function picaSetFavorite(comicId, folderId) {
   const id = picaId(comicId);
-  if (folderId !== null && folderId !== "favorites") throw picaError("invalidData", "无效的收藏目标");
+  if (folderId !== null && folderId !== "favorites")
+    throw picaError("invalidData", "无效的收藏目标");
   const prior = picaWrites.get(id) || Promise.resolve();
-  const pending = prior.catch(() => {}).then(async () => {
-    const config = await picaConfig();
-    const actual = await picaState(config, id), desired = folderId !== null;
-    if (actual === null) throw picaError("stateUnknown", "无法确认当前收藏状态，未执行操作");
-    if (actual === desired) return null;
-    let failure = null;
-    try {
-      const session = await picaSession(config);
-      // Toggle is never automatically replayed, including after 401.
-      await picaRaw(config, "comics/" + id + "/favourite", "POST", {}, session.token);
-    } catch (error) {
-      if (error.rejected) throw error;
-      failure = error;
-    }
-    let confirmed;
-    try { confirmed = await picaState(config, id); }
-    catch (_) { throw picaError("outcomeUnknown", "收藏结果未确认，请重新查询状态"); }
-    if (confirmed !== desired) {
-      throw picaError(failure || confirmed === null ? "outcomeUnknown" : "requestFailed", "收藏未确认达到目标状态，不会重试切换");
-    }
-    return null;
-  });
+  const pending = prior
+    .catch(() => {})
+    .then(async () => {
+      const config = await picaConfig();
+      const actual = await picaState(config, id),
+        desired = folderId !== null;
+      if (actual === null) throw picaError("stateUnknown", "无法确认当前收藏状态，未执行操作");
+      if (actual === desired) return null;
+      let failure = null;
+      try {
+        const session = await picaSession(config);
+        // Toggle is never automatically replayed, including after 401.
+        await picaRaw(config, "comics/" + id + "/favourite", "POST", {}, session.token);
+      } catch (error) {
+        if (error.rejected) throw error;
+        failure = error;
+      }
+      let confirmed;
+      try {
+        confirmed = await picaState(config, id);
+      } catch (_) {
+        throw picaError("outcomeUnknown", "收藏结果未确认，请重新查询状态");
+      }
+      if (confirmed !== desired) {
+        throw picaError(
+          failure || confirmed === null ? "outcomeUnknown" : "requestFailed",
+          "收藏未确认达到目标状态，不会重试切换",
+        );
+      }
+      return null;
+    });
   picaWrites.set(id, pending);
-  try { return await pending; }
-  finally { if (picaWrites.get(id) === pending) picaWrites.delete(id); }
+  try {
+    return await pending;
+  } finally {
+    if (picaWrites.get(id) === pending) picaWrites.delete(id);
+  }
 }
 function picaComments(value) {
   const data = picaPaged(value);
-  return { totalPages: data.pages, items: data.docs.map(value => {
-    const comment = picaObject(value), user = picaObject(comment._user);
-    const createdAt = picaText(comment.created_at);
-    const validDate = createdAt && /(?:Z|[+-]\d{2}:\d{2})$/i.test(createdAt) && Number.isFinite(Date.parse(createdAt));
-    const author = picaText(user.name), content = picaText(comment.content);
-    if (!author || !content) throw picaError("invalidData", "哔咔评论内容缺失");
-    return { id: picaId(comment._id), author, content,
-      ...(user.avatar ? { avatarUrl: picaMedia(user.avatar) } : {}),
-      ...(validDate ? { createdAt } : createdAt ? { timeText: createdAt } : {}),
-      replyCount: picaCount(comment.commentsCount) ?? 0 };
-  }) };
+  return {
+    totalPages: data.pages,
+    items: data.docs.map((value) => {
+      const comment = picaObject(value),
+        user = picaObject(comment._user);
+      const createdAt = picaText(comment.created_at);
+      const validDate =
+        createdAt &&
+        /(?:Z|[+-]\d{2}:\d{2})$/i.test(createdAt) &&
+        Number.isFinite(Date.parse(createdAt));
+      const author = picaText(user.name),
+        content = picaText(comment.content);
+      if (!author || !content) throw picaError("invalidData", "哔咔评论内容缺失");
+      return {
+        id: picaId(comment._id),
+        author,
+        content,
+        ...(user.avatar ? { avatarUrl: picaMedia(user.avatar) } : {}),
+        ...(validDate ? { createdAt } : createdAt ? { timeText: createdAt } : {}),
+        replyCount: picaCount(comment.commentsCount) ?? 0,
+      };
+    }),
+  };
 }
 
+// Source hooks
 defineSource({
-  settings: PICA_SETTINGS, explore: PICA_EXPLORE, searchFilters: [PICA_SORT],
+  readingMode: "chapters",
+  settings: PICA_SETTINGS,
+  explore: PICA_EXPLORE,
+  searchFilters: [PICA_SORT],
   favorites: { folders: false, create: false, membership: "single" },
   async getSettings() {
     const base = await picaBase();
     await picaAuthStore;
     const session = await oho.secrets.get("session");
-    return PICA_SETTINGS.map(setting => setting.key === "login"
-      ? { ...setting, loggedIn: !!(session && session.base === base && picaText(session.token)) } : setting);
+    return PICA_SETTINGS.map((setting) =>
+      setting.key === "login"
+        ? { ...setting, loggedIn: !!(session && session.base === base && picaText(session.token)) }
+        : setting,
+    );
   },
   async onAction({ key, values = {} }) {
     if (key === "logout") {
@@ -289,8 +478,10 @@ defineSource({
       return null;
     }
     if (key !== "login") throw picaError("unsupported", "未知操作");
-    const email = picaText(values.email), password = values.password;
-    if (!email || typeof password !== "string" || !password) throw picaError("loginRequired", "请输入邮箱和密码");
+    const email = picaText(values.email),
+      password = values.password;
+    if (!email || typeof password !== "string" || !password)
+      throw picaError("loginRequired", "请输入邮箱和密码");
     picaAuthEpoch++;
     picaRelogin = null;
     await picaLogin(await picaConfig(), email, password);
@@ -314,8 +505,20 @@ defineSource({
   },
   async getCategories() {
     return [
-      { title: "排行", items: ["H24", "D7", "D30"].map((period, i) => ({ title: ["日", "周", "月"][i], target: { kind: "ranking", period } })) },
-      { title: "主题", items: PICA_CATEGORIES.map(name => ({ title: name, target: { kind: "category", param: "c", name } })) },
+      {
+        title: "排行",
+        items: ["H24", "D7", "D30"].map((period, i) => ({
+          title: ["日", "周", "月"][i],
+          target: { kind: "ranking", period },
+        })),
+      },
+      {
+        title: "主题",
+        items: PICA_CATEGORIES.map((name) => ({
+          title: name,
+          target: { kind: "category", param: "c", name },
+        })),
+      },
     ];
   },
   async getList({ target, page, filters = {} }) {
@@ -328,16 +531,29 @@ defineSource({
       return { items: picaArray((await picaRead(config, "comics/random")).comics).map(picaComic) };
     }
     if (target.kind === "ranking") {
-      if (!["H24", "D7", "D30"].includes(target.period)) throw picaError("invalidData", "无效的排行周期");
+      if (!["H24", "D7", "D30"].includes(target.period))
+        throw picaError("invalidData", "无效的排行周期");
       if (page > 1) return { items: [], singlePage: true };
       path = "comics/leaderboard?tt=" + target.period + "&ct=VC";
-      return { items: picaArray((await picaRead(config, path)).comics).map(picaComic), singlePage: true };
+      return {
+        items: picaArray((await picaRead(config, path)).comics).map(picaComic),
+        singlePage: true,
+      };
     }
     if (target.kind === "latest") path = "comics?page=" + page + "&s=dd";
     else if (target.kind === "category") {
-      const param = target.param || "c", name = picaText(target.name);
+      const param = target.param || "c",
+        name = picaText(target.name);
       if (!["c", "a"].includes(param) || !name) throw picaError("invalidData", "无效的分类");
-      path = "comics?page=" + page + "&" + param + "=" + encodeURIComponent(name) + "&s=" + picaSort(filters);
+      path =
+        "comics?page=" +
+        page +
+        "&" +
+        param +
+        "=" +
+        encodeURIComponent(name) +
+        "&s=" +
+        picaSort(filters);
     } else throw picaError("unsupported", "未知的哔咔栏目");
     const data = picaPaged((await picaRead(config, path)).comics);
     return { items: data.docs.map(picaComic), totalPages: data.pages };
@@ -345,57 +561,109 @@ defineSource({
   async search({ query, page, filters = {} }) {
     picaPage(page);
     if (typeof query !== "string") throw picaError("invalidData", "无效的搜索关键词");
-    const data = picaPaged((await picaRead(await picaConfig(), "comics/advanced-search?page=" + page, { keyword: query, sort: picaSort(filters) })).comics);
+    const data = picaPaged(
+      (
+        await picaRead(await picaConfig(), "comics/advanced-search?page=" + page, {
+          keyword: query,
+          sort: picaSort(filters),
+        })
+      ).comics,
+    );
     return { items: data.docs.map(picaComic), totalPages: data.pages };
   },
   async getComic({ comicId }) {
-    const id = picaId(comicId), config = await picaConfig();
+    const id = picaId(comicId),
+      config = await picaConfig();
     const data = picaObject((await picaRead(config, "comics/" + id)).comic);
     const comic = picaComic(data);
     if (comic.id !== id) throw picaError("invalidData", "哔咔漫画编号不匹配");
-    const related = picaArray((await picaRead(config, "comics/" + id + "/recommendation")).comics).map(picaComic);
+    const related = picaArray(
+      (await picaRead(config, "comics/" + id + "/recommendation")).comics,
+    ).map(picaComic);
     const date = picaText(data.updated_at);
     const metadata = [
       ["上传者", picaText(data._creator && data._creator.name)],
       ["更新时间", date && /^\d{4}-\d{2}-\d{2}/.test(date) ? date.slice(0, 10) : date],
-      ["页数", picaCount(data.pagesCount)], ["点赞", picaCount(data.likesCount)], ["评论", picaCount(data.commentsCount)],
-    ].filter(([, value]) => value !== null).map(([group, value]) => ({ kind: "metadata", group, name: String(value) }));
-    return { ...comic, description: typeof data.description === "string" ? data.description : null,
-      tags: [...picaTags(data.author ? [data.author] : [], "作者", "author", "a"),
+      ["页数", picaCount(data.pagesCount)],
+      ["点赞", picaCount(data.likesCount)],
+      ["评论", picaCount(data.commentsCount)],
+    ]
+      .filter(([, value]) => value !== null)
+      .map(([group, value]) => ({ kind: "metadata", group, name: String(value) }));
+    return {
+      ...comic,
+      description: typeof data.description === "string" ? data.description : null,
+      tags: [
+        ...picaTags(data.author ? [data.author] : [], "作者", "author", "a"),
         ...picaTags(data.chineseTeam ? [data.chineseTeam] : [], "汉化组"),
-        ...picaTags(data.categories, "分类", "category", "c"), ...picaTags(data.tags, "标签"), ...metadata], related };
+        ...picaTags(data.categories, "分类", "category", "c"),
+        ...picaTags(data.tags, "标签"),
+        ...metadata,
+      ],
+      related,
+    };
   },
   async getChapters({ comicId, cursor = null }) {
     if (cursor !== null) throw picaError("invalidData", "哔咔目录没有后续游标");
-    const id = picaId(comicId), config = await picaConfig();
+    const id = picaId(comicId),
+      config = await picaConfig();
     return { items: await picaEpisodes(config, id), nextCursor: null };
   },
   async getChapter({ comicId, chapterId }) {
     const id = picaId(comicId);
-    if (typeof chapterId !== "string" || !/^(0|[1-9][0-9]*)$/.test(chapterId) || !Number.isSafeInteger(Number(chapterId))) throw picaError("invalidData", "无效的章节编号");
+    if (
+      typeof chapterId !== "string" ||
+      !/^(0|[1-9][0-9]*)$/.test(chapterId) ||
+      !Number.isSafeInteger(Number(chapterId))
+    )
+      throw picaError("invalidData", "无效的章节编号");
     const config = await picaConfig();
-    const { docs, first } = await picaAllPages(config, "comics/" + id + "/order/" + chapterId + "/pages?page=", "pages");
+    const { docs, first } = await picaAllPages(
+      config,
+      "comics/" + id + "/order/" + chapterId + "/pages?page=",
+      "pages",
+    );
     const seen = new Set();
-    const pages = docs.map(value => {
-      const page = picaObject(value), pageId = picaId(page._id);
+    const pages = docs.map((value) => {
+      const page = picaObject(value),
+        pageId = picaId(page._id);
       if (seen.has(pageId)) throw picaError("invalidData", "哔咔返回了重复图片");
       seen.add(pageId);
       return { id: pageId, url: picaMedia(page.media) };
     });
     if (!pages.length) throw picaError("notFound", "章节没有可读图片");
-    const title = picaText(first.ep && first.ep.title)
-      || (await picaEpisodes(config, id)).find(ep => ep.id === chapterId)?.title;
+    const title =
+      picaText(first.ep && first.ep.title) ||
+      (await picaEpisodes(config, id)).find((ep) => ep.id === chapterId)?.title;
     if (!title) throw picaError("notFound", "章节已不存在，请刷新目录");
     return { title, pages };
   },
-  async resolveImage({ page }) { return { url: page.url, headers: { "user-agent": "okhttp/3.8.1" } }; },
-  async resolveCover({ url }) { return { url, headers: { "user-agent": "okhttp/3.8.1" } }; },
+  async resolveImage({ page }) {
+    return picaImageRequest(page.url);
+  },
+  async resolveCover({ url }) {
+    return picaImageRequest(url);
+  },
   async getComments({ comicId, page }) {
-    return picaComments((await picaRead(await picaConfig(), "comics/" + picaId(comicId) + "/comments?page=" + picaPage(page))).comments);
+    return picaComments(
+      (
+        await picaRead(
+          await picaConfig(),
+          "comics/" + picaId(comicId) + "/comments?page=" + picaPage(page),
+        )
+      ).comments,
+    );
   },
   async getCommentReplies({ comicId, commentId, page }) {
     picaId(comicId);
-    return picaComments((await picaRead(await picaConfig(), "comments/" + picaId(commentId) + "/childrens?page=" + picaPage(page))).comments);
+    return picaComments(
+      (
+        await picaRead(
+          await picaConfig(),
+          "comments/" + picaId(commentId) + "/childrens?page=" + picaPage(page),
+        )
+      ).comments,
+    );
   },
   async getFavoriteFolders() {
     await picaSession(await picaConfig());
@@ -403,25 +671,42 @@ defineSource({
   },
   async getFavoriteComics({ folderId, page }) {
     if (folderId !== "favorites") throw picaError("invalidData", "无效的收藏目标");
-    const config = await picaConfig(), sort = (await oho.settings.get("favoriteSort")) || "dd";
+    const config = await picaConfig(),
+      sort = (await oho.settings.get("favoriteSort")) || "dd";
     if (!["dd", "da"].includes(sort)) throw picaError("invalidData", "无效的收藏排序");
-    const data = picaPaged((await picaRead(config, "users/favourite?page=" + picaPage(page) + "&s=" + sort)).comics);
+    const data = picaPaged(
+      (await picaRead(config, "users/favourite?page=" + picaPage(page) + "&s=" + sort)).comics,
+    );
     return { items: data.docs.map(picaComic), totalPages: data.pages };
   },
   async getFavoriteStates({ comicIds }) {
-    if (!Array.isArray(comicIds) || comicIds.length > 200 || new Set(comicIds).size !== comicIds.length) throw picaError("invalidData", "无效的漫画编号列表");
+    if (
+      !Array.isArray(comicIds) ||
+      comicIds.length > 200 ||
+      new Set(comicIds).size !== comicIds.length
+    )
+      throw picaError("invalidData", "无效的漫画编号列表");
     comicIds.forEach(picaId);
-    const config = await picaConfig(), states = [];
+    const config = await picaConfig(),
+      states = [];
     for (let i = 0; i < comicIds.length; i += 4) {
-      const results = await Promise.allSettled(comicIds.slice(i, i + 4).map(async comicId => {
-        const isFavorited = await picaState(config, comicId);
-        return { comicId, isFavorited, folderIds: isFavorited === null ? null : isFavorited ? ["favorites"] : [] };
-      }));
-      const failure = results.find(result => result.status === "rejected");
+      const results = await Promise.allSettled(
+        comicIds.slice(i, i + 4).map(async (comicId) => {
+          const isFavorited = await picaState(config, comicId);
+          return {
+            comicId,
+            isFavorited,
+            folderIds: isFavorited === null ? null : isFavorited ? ["favorites"] : [],
+          };
+        }),
+      );
+      const failure = results.find((result) => result.status === "rejected");
       if (failure) throw failure.reason;
-      states.push(...results.map(result => result.value));
+      states.push(...results.map((result) => result.value));
     }
     return states;
   },
-  async setFavorite({ comicId, folderId }) { return picaSetFavorite(comicId, folderId); },
+  async setFavorite({ comicId, folderId }) {
+    return picaSetFavorite(comicId, folderId);
+  },
 });

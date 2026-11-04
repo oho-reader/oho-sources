@@ -7,32 +7,74 @@
   "description": "JM 移动接口。仅提供阅读框架接入，不提供漫画内容。"
 }
 */
-// API behavior based on venera-app/venera-configs/jm.js (1.4.0).
-// Network and cryptographic operations are performed only inside hooks.
+/// <reference path="../oho.js" />
+
+// Site configuration
 const JM_FALLBACK = ["www.cdntwice.org", "www.cdnsha.org", "www.cdnaspa.cc", "www.cdnntr.cc"];
 const JM_IMAGE = "https://cdn-msp.jmapinodeudzn.net";
 const JM_DOMAINS = "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt";
-const JM_UA = "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36";
+const JM_UA =
+  "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36";
 const JM_SORTS = [
-  { value: "mr", label: "最新" }, { value: "mv", label: "总排行" },
-  { value: "mv_m", label: "月排行" }, { value: "mv_w", label: "周排行" },
-  { value: "mv_t", label: "日排行" }, { value: "mp", label: "最多图片" },
+  { value: "mr", label: "最新" },
+  { value: "mv", label: "总排行" },
+  { value: "mv_m", label: "月排行" },
+  { value: "mv_w", label: "周排行" },
+  { value: "mv_t", label: "日排行" },
+  { value: "mp", label: "最多图片" },
   { value: "tf", label: "最多喜欢" },
 ];
-const JM_SORT_FILTER = { key: "sort", type: "dropdown", label: "排序", default: "mr", options: JM_SORTS };
+/** @type {Filter} */
+const JM_SORT_FILTER = {
+  key: "sort",
+  type: "dropdown",
+  label: "排序",
+  default: "mr",
+  options: JM_SORTS,
+};
+/** @type {Setting[]} */
 const JM_SETTINGS = [
   { key: "username", type: "textfield", label: "用户名" },
   { key: "password", type: "textfield", label: "密码", secret: true },
-  { key: "login", type: "button", label: "登录", role: "login", loggedIn: false, form: ["username", "password"] },
+  {
+    key: "login",
+    type: "button",
+    label: "登录",
+    role: "login",
+    loggedIn: false,
+    form: ["username", "password"],
+  },
   { key: "logout", type: "button", label: "注销", role: "logout" },
   { key: "refreshDomains", type: "button", label: "刷新域名列表", actionLabel: "刷新" },
   { key: "refreshDomainsOnStart", type: "switch", label: "启动时刷新域名列表", default: true },
-  { key: "apiDomain", type: "dropdown", label: "Api域名", default: "1", options: [1, 2, 3, 4].map(n => ({ value: String(n), label: String(n) })) },
-  { key: "imageStream", type: "dropdown", label: "图片分流", default: "1", options: [1, 2, 3, 4].map(n => ({ value: String(n), label: String(n) })) },
-  { key: "favoriteOrder", type: "dropdown", label: "收藏夹排序", default: "mr", options: [{ value: "mr", label: "添加时间" }, { value: "mp", label: "更新时间" }] },
+  {
+    key: "apiDomain",
+    type: "dropdown",
+    label: "Api域名",
+    default: "1",
+    options: [1, 2, 3, 4].map((n) => ({ value: String(n), label: String(n) })),
+  },
+  {
+    key: "imageStream",
+    type: "dropdown",
+    label: "图片分流",
+    default: "1",
+    options: [1, 2, 3, 4].map((n) => ({ value: String(n), label: String(n) })),
+  },
+  {
+    key: "favoriteOrder",
+    type: "dropdown",
+    label: "收藏夹排序",
+    default: "mr",
+    options: [
+      { value: "mr", label: "添加时间" },
+      { value: "mp", label: "更新时间" },
+    ],
+  },
   { key: "dailyCheckInTask", type: "switch", label: "每日自动签到", default: false },
   { key: "dailyCheckIn", type: "button", label: "手动签到", actionLabel: "签到" },
 ];
+// Connection lifecycle, serialized authentication and per-comic writes
 let jmBoot = null;
 let jmStartupPending = true;
 let jmAuthEpoch = 0;
@@ -43,7 +85,10 @@ const jmRequests = new Set();
 const jmCheckIns = new Map();
 const jmWrites = new Map();
 
-function jmError(code, message) { return new oho.Error(code, message); }
+// Validation and protocol encoding
+function jmError(code, message) {
+  return new oho.Error(code, message);
+}
 function jmId(value) {
   const text = String(value == null ? "" : value).replace(/^jm/i, "");
   if (!/^\d{1,24}$/.test(text)) throw jmError("invalidData", "无效的 JM 编号");
@@ -54,7 +99,8 @@ function jmPage(page) {
   return page;
 }
 function jmObject(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw jmError("invalidData", "JM 返回了无效数据");
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw jmError("invalidData", "JM 返回了无效数据");
   return value;
 }
 function jmArray(value) {
@@ -82,14 +128,16 @@ function jmFlag(value) {
 function jmOrigin(value) {
   if (typeof value !== "string") throw jmError("invalidData", "无效的服务器地址");
   const url = (/^https?:\/\//i.test(value) ? value : "https://" + value).replace(/\/+$/, "");
-  if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(url)) throw jmError("invalidData", "服务器必须是 HTTPS 域名");
+  if (!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(url))
+    throw jmError("invalidData", "服务器必须是 HTTPS 域名");
   return url;
 }
 function jmHeaders(image = false) {
   return {
     Accept: image ? "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8" : "*/*",
     "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-    "User-Agent": JM_UA, Referer: "https://localhost/",
+    "User-Agent": JM_UA,
+    Referer: "https://localhost/",
     "X-Requested-With": "com.example.app",
     ...(image ? {} : { Origin: "https://localhost" }),
   };
@@ -100,25 +148,43 @@ async function jmMd5(text) {
 async function jmDecrypt(input, secret) {
   if (typeof input !== "string") throw jmError("invalidData", "JM 返回了无效密文");
   const key = await oho.crypto.encode(await jmMd5(secret));
-  const bytes = await oho.crypto.aesEcbDecrypt({ bytes: await oho.crypto.encode(input, "base64"), key, padding: "pkcs7" });
+  const bytes = await oho.crypto.aesEcbDecrypt({
+    bytes: await oho.crypto.encode(input, "base64"),
+    key,
+    padding: "pkcs7",
+  });
   const text = await oho.crypto.decode(bytes);
   const start = text.search(/[\[{]/);
   const end = Math.max(text.lastIndexOf("}"), text.lastIndexOf("]"));
   if (start < 0 || end < start) throw jmError("invalidData", "JM 解密结果不是 JSON");
-  try { return JSON.parse(text.substring(start, end + 1)); }
-  catch (_) { throw jmError("invalidData", "JM 解密结果无效"); }
+  try {
+    return JSON.parse(text.substring(start, end + 1));
+  } catch (_) {
+    throw jmError("invalidData", "JM 解密结果无效");
+  }
 }
+// Domain discovery and authenticated transport
 async function jmRefreshDomains() {
   let domains = JM_FALLBACK.slice();
   let refreshed = false;
   try {
-    const response = await oho.http.request({ url: JM_DOMAINS, headers: jmHeaders(), responseType: "text", timeoutMs: 4000 });
+    const response = await oho.http.request({
+      url: JM_DOMAINS,
+      headers: jmHeaders(),
+      responseType: "text",
+      timeoutMs: 4000,
+    });
     if (response.status === 200) {
       const data = jmObject(await jmDecrypt(response.body, "diosfjckwpqpdfjkvnqQjsik"));
       const next = jmArray(data.Server).slice(0, 4).map(jmOrigin);
-      if (next.length) { domains = next; refreshed = true; }
+      if (next.length) {
+        domains = next;
+        refreshed = true;
+      }
     }
-  } catch (_) { /* Domain discovery is optional; known fallback remains available. */ }
+  } catch (_) {
+    /* Domain discovery is optional; known fallback remains available. */
+  }
   await oho.storage.set("domains", domains);
   return { domains, refreshed };
 }
@@ -129,7 +195,8 @@ async function jmContext(refreshDomains = true) {
     jmStartupPending = false;
     jmBoot = (async () => {
       let domains = await oho.storage.get("domains");
-      if (startup && refreshDomains && await oho.settings.get("refreshDomainsOnStart")) domains = (await jmRefreshDomains()).domains;
+      if (startup && refreshDomains && (await oho.settings.get("refreshDomainsOnStart")))
+        domains = (await jmRefreshDomains()).domains;
       if (!Array.isArray(domains) || !domains.length) domains = JM_FALLBACK;
       const index = Number(await oho.settings.get("apiDomain")) - 1;
       const base = jmOrigin(domains[index] || domains[0]);
@@ -137,7 +204,9 @@ async function jmContext(refreshDomains = true) {
       const image = storedImage ? jmOrigin(storedImage) : JM_IMAGE;
       return { base, image };
     })();
-    jmBoot.catch(() => { jmBoot = null; });
+    jmBoot.catch(() => {
+      jmBoot = null;
+    });
   }
   return jmBoot;
 }
@@ -162,7 +231,15 @@ async function jmForgetAuth() {
 async function jmAuthenticate(username, password, epoch, expectedUid, deadline) {
   jmCheckAuth(epoch);
   if (expectedUid) await oho.cookies.clear();
-  const data = jmWriteResult(await jmRaw("/login", "username=" + encodeURIComponent(username) + "&password=" + encodeURIComponent(password), deadline ? 6000 : 8000, epoch, deadline));
+  const data = jmWriteResult(
+    await jmRaw(
+      "/login",
+      "username=" + encodeURIComponent(username) + "&password=" + encodeURIComponent(password),
+      deadline ? 6000 : 8000,
+      epoch,
+      deadline,
+    ),
+  );
   if (!data.uid) throw jmError("requestFailed", "JM 未确认登录成功");
   const uid = jmId(data.uid);
   if (expectedUid && uid !== expectedUid) {
@@ -182,7 +259,12 @@ async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline
   jmCheckAuth(epoch);
   const context = await jmContext();
   const time = Math.floor(Date.now() / 1000);
-  const headers = { ...jmHeaders(), Authorization: "Bearer", token: await jmMd5(time + "18comicAPPContent"), tokenparam: time + ",2.0.16" };
+  const headers = {
+    ...jmHeaders(),
+    Authorization: "Bearer",
+    token: await jmMd5(time + "18comicAPPContent"),
+    tokenparam: time + ",2.0.16",
+  };
   if (body !== undefined) headers["Content-Type"] = "application/x-www-form-urlencoded";
   // Authentication may have queued while request headers were being prepared.
   if (path !== "/login") await jmAuthTail;
@@ -191,46 +273,76 @@ async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline
     timeoutMs = Math.min(timeoutMs, deadline - Date.now());
     if (timeoutMs < 1) throw jmError("requestFailed", "JM 请求超时，请重试");
   }
-  const request = oho.http.request({ url: context.base + path, method: body === undefined ? "GET" : "POST", headers, ...(body === undefined ? {} : { body }), responseType: "text", timeoutMs });
+  const request = oho.http.request({
+    url: context.base + path,
+    method: body === undefined ? "GET" : "POST",
+    headers,
+    ...(body === undefined ? {} : { body }),
+    responseType: "text",
+    timeoutMs,
+  });
   jmRequests.add(request);
   let response;
-  try { response = await request; }
-  finally { jmRequests.delete(request); }
+  try {
+    response = await request;
+  } finally {
+    jmRequests.delete(request);
+  }
   jmCheckAuth(epoch);
   let payload = response.body;
   if (typeof payload === "string") {
-    try { payload = JSON.parse(payload); } catch (_) { payload = null; }
+    try {
+      payload = JSON.parse(payload);
+    } catch (_) {
+      payload = null;
+    }
   }
-  const message = payload && typeof payload === "object" && !Array.isArray(payload)
-    ? [payload.errorMsg, payload.msg].find(value => typeof value === "string" && value.trim()) : null;
+  const message =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? [payload.errorMsg, payload.msg].find((value) => typeof value === "string" && value.trim())
+      : null;
   if (response.status === 401) {
     if (path === "/login") throw jmError("requestFailed", message || "JM 登录失败：HTTP 401");
     if (message === "請先登入會員" || message === "请先登录会员") {
       const loggedIn = !!(await oho.storage.get("uid"));
-      throw jmError("loginRequired", loggedIn ? "JM 登录已失效，请重新登录" : "请先在 JM 源设置中登录");
+      throw jmError(
+        "loginRequired",
+        loggedIn ? "JM 登录已失效，请重新登录" : "请先在 JM 源设置中登录",
+      );
     }
     throw jmError("requestFailed", message || "JM 请求被拒绝：HTTP 401");
   }
-  if (response.status !== 200) throw jmError("requestFailed", message || "JM 请求失败：HTTP " + response.status);
+  if (response.status !== 200)
+    throw jmError("requestFailed", message || "JM 请求失败：HTTP " + response.status);
   if (payload === null) throw jmError("requestFailed", "JM 返回了非 JSON 响应");
   const envelope = jmObject(payload);
   if (envelope.code !== undefined && Number(envelope.code) !== 200) {
-    const error = jmError("requestFailed", String(envelope.errorMsg || envelope.msg || "JM 拒绝了请求"));
+    const error = jmError(
+      "requestFailed",
+      String(envelope.errorMsg || envelope.msg || "JM 拒绝了请求"),
+    );
     error.jmRejected = true;
     throw error;
   }
-  if (typeof envelope.data !== "string") throw jmError("requestFailed", String(envelope.errorMsg || envelope.msg || "JM 未返回有效数据"));
+  if (typeof envelope.data !== "string")
+    throw jmError(
+      "requestFailed",
+      String(envelope.errorMsg || envelope.msg || "JM 未返回有效数据"),
+    );
   const data = await jmDecrypt(envelope.data, time + "185Hcomic3PAPP7R");
   jmCheckAuth(epoch);
   return data;
 }
 async function jmRead(path) {
-  const epoch = jmAuthEpoch, deadline = Date.now() + 18000;
+  const epoch = jmAuthEpoch,
+    deadline = Date.now() + 18000;
   await jmAuthTail;
   jmCheckAuth(epoch);
-  const uid = await oho.storage.get("uid"), revision = jmAuthRevision;
-  try { return await jmRaw(path, undefined, 8000, epoch, deadline); }
-  catch (error) {
+  const uid = await oho.storage.get("uid"),
+    revision = jmAuthRevision;
+  try {
+    return await jmRaw(path, undefined, 8000, epoch, deadline);
+  } catch (error) {
     // Only the explicit membership-expired response is safe to interpret as 401 auth.
     if (error.code !== "loginRequired" || !uid) throw error;
     jmCheckAuth(epoch);
@@ -240,15 +352,30 @@ async function jmRead(path) {
           jmCheckAuth(epoch);
           if (revision !== jmAuthRevision) return;
           const credentials = await oho.secrets.get("credentials");
-          if (!credentials || credentials.uid !== String(uid) ||
-              typeof credentials.username !== "string" || !credentials.username ||
-              typeof credentials.password !== "string" || !credentials.password) throw error;
-          await jmAuthenticate(credentials.username, credentials.password, epoch, String(uid), deadline);
+          if (
+            !credentials ||
+            credentials.uid !== String(uid) ||
+            typeof credentials.username !== "string" ||
+            !credentials.username ||
+            typeof credentials.password !== "string" ||
+            !credentials.password
+          )
+            throw error;
+          await jmAuthenticate(
+            credentials.username,
+            credentials.password,
+            epoch,
+            String(uid),
+            deadline,
+          );
         });
       }
       const pending = jmRelogin;
-      try { await pending; }
-      finally { if (jmRelogin === pending) jmRelogin = null; }
+      try {
+        await pending;
+      } finally {
+        if (jmRelogin === pending) jmRelogin = null;
+      }
     }
     jmCheckAuth(epoch);
     // One retry only. Raw POST mutations never pass through this retry path.
@@ -260,7 +387,11 @@ async function jmApi(path, body) {
   if (await oho.settings.get("dailyCheckInTask")) {
     // Await the guarded task: no detached work is allowed to outlive a hook.
     // Signing in cannot fail the original read or trigger replay of a write.
-    try { await jmDaily(true); } catch (_) { /* Last result is visible in settings. */ }
+    try {
+      await jmDaily(true);
+    } catch (_) {
+      /* Last result is visible in settings. */
+    }
   }
   return value;
 }
@@ -268,11 +399,15 @@ async function jmRequireLogin() {
   const epoch = jmAuthEpoch;
   await jmAuthTail;
   jmCheckAuth(epoch);
-  if (!await oho.storage.get("uid")) throw jmError("loginRequired", "请先在 JM 源设置中登录");
+  if (!(await oho.storage.get("uid"))) throw jmError("loginRequired", "请先在 JM 源设置中登录");
 }
 function jmWriteResult(data) {
   jmObject(data);
-  if (data.status === "fail" || data.status === "error" || (data.code !== undefined && Number(data.code) !== 200)) {
+  if (
+    data.status === "fail" ||
+    data.status === "error" ||
+    (data.code !== undefined && Number(data.code) !== 200)
+  ) {
     const error = jmError("requestFailed", String(data.msg || data.errorMsg || "JM 操作失败"));
     error.jmRejected = true;
     throw error;
@@ -284,9 +419,12 @@ function jmConfirmWrite(data) {
   if (data.status !== "ok") throw jmError("outcomeUnknown", "JM 未明确确认操作成功");
   return data;
 }
+// Image hosts and comic snapshots
 async function jmRefreshImages() {
-  const stream = String(await oho.settings.get("imageStream") || "1");
-  const data = jmObject(await jmRead("/setting?app_img_shunt=" + encodeURIComponent(stream) + "&express="));
+  const stream = String((await oho.settings.get("imageStream")) || "1");
+  const data = jmObject(
+    await jmRead("/setting?app_img_shunt=" + encodeURIComponent(stream) + "&express="),
+  );
   const image = jmOrigin(data.img_host);
   await oho.storage.set("imageHost", image);
   (await jmContext()).image = image;
@@ -297,32 +435,49 @@ async function jmImageHost(refresh = false) {
   // Metadata uses the cached/built-in host. Only image transport needs discovery.
   if (refresh && !context.imageReady) {
     // Failure leaves the built-in/last working image host usable.
-    if (!context.imageTask) context.imageTask = jmRefreshImages().catch(() => context.image).finally(() => { context.imageReady = true; });
+    if (!context.imageTask)
+      context.imageTask = jmRefreshImages()
+        .catch(() => context.image)
+        .finally(() => {
+          context.imageReady = true;
+        });
     await context.imageTask;
   }
   return context.image;
 }
-function jmCover(host, id) { return host + "/media/albums/" + jmId(id) + "_3x4.jpg"; }
+function jmCover(host, id) {
+  return host + "/media/albums/" + jmId(id) + "_3x4.jpg";
+}
 function jmTags(values, group, kind) {
   if (values == null) return [];
-  return (Array.isArray(values) ? values : [values]).filter(v => typeof v === "string" && v.trim()).map(name => ({ kind, group, name, searchQuery: name }));
+  return (Array.isArray(values) ? values : [values])
+    .filter((v) => typeof v === "string" && v.trim())
+    .map((name) => ({ kind, group, name, searchQuery: name }));
 }
 function jmComic(data, host) {
   jmObject(data);
   const id = jmId(data.id);
   return {
-    id, title: String(data.name || data.title || "JM" + id), coverUrl: jmCover(host, id),
+    id,
+    title: String(data.name || data.title || "JM" + id),
+    coverUrl: jmCover(host, id),
     description: String(data.description || ""),
     listSubtitleTagGroups: ["作者"],
-    tags: [...jmTags(data.author, "作者", "author"), ...jmTags(data.category && data.category.title, "分类", "genre"), ...jmTags(data.category_sub && data.category_sub.title, "分类", "genre")],
+    tags: [
+      ...jmTags(data.author, "作者", "author"),
+      ...jmTags(data.category && data.category.title, "分类", "genre"),
+      ...jmTags(data.category_sub && data.category_sub.title, "分类", "genre"),
+    ],
   };
 }
 function jmSort(filters, fallback = "mr") {
-  const sort = filters && filters.sort || fallback;
-  if (!JM_SORTS.some(item => item.value === sort)) throw jmError("invalidData", "无效的 JM 排序");
+  const sort = (filters && filters.sort) || fallback;
+  if (!JM_SORTS.some((item) => item.value === sort)) throw jmError("invalidData", "无效的 JM 排序");
   return sort;
 }
-async function jmAlbum(comicId) { return jmObject(await jmApi("/album?id=" + jmId(comicId))); }
+async function jmAlbum(comicId) {
+  return jmObject(await jmApi("/album?id=" + jmId(comicId)));
+}
 async function jmState(comicId, reauthenticate = true) {
   await jmRequireLogin();
   const path = "/album?id=" + jmId(comicId);
@@ -330,6 +485,7 @@ async function jmState(comicId, reauthenticate = true) {
   const isFavorited = jmFlag(data.is_favorite);
   return { comicId: jmId(comicId), isFavorited, folderIds: isFavorited === false ? [] : null };
 }
+// Account mutations: check-in and guarded favorite writes
 async function jmDaily(automatic) {
   const uid = await oho.storage.get("uid");
   if (!uid) {
@@ -337,19 +493,45 @@ async function jmDaily(automatic) {
     throw jmError("loginRequired", "请先登录再签到");
   }
   if (jmCheckIns.has(uid)) return jmCheckIns.get(uid);
-  const key = name => name + ":" + jmId(uid);
+  const key = (name) => name + ":" + jmId(uid);
   const task = (async () => {
     const now = new Date();
-    const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
-    if (await oho.storage.get(key("lastCheckInDate")) === today) return "今天已经签到";
-    if (automatic && await oho.storage.get(key("lastCheckInAttemptDate")) === today) return "今天已尝试自动签到，可手动重试";
+    const today = [
+      now.getFullYear(),
+      String(now.getMonth() + 1).padStart(2, "0"),
+      String(now.getDate()).padStart(2, "0"),
+    ].join("-");
+    if ((await oho.storage.get(key("lastCheckInDate"))) === today) return "今天已经签到";
+    if (automatic && (await oho.storage.get(key("lastCheckInAttemptDate"))) === today)
+      return "今天已尝试自动签到，可手动重试";
     await oho.storage.set(key("lastCheckInAttemptDate"), today);
     try {
-      const record = jmObject(await jmRaw("/daily?user_id=" + encodeURIComponent(String(uid)), undefined, automatic ? 2000 : 8000));
-      if (record.daily_id === undefined || record.daily_id === null) throw jmError("invalidData", "JM 未返回签到活动编号");
-      const result = jmWriteResult(await jmRaw("/daily_chk", "user_id=" + encodeURIComponent(String(uid)) + "&daily_id=" + encodeURIComponent(String(record.daily_id)), automatic ? 2000 : 8000));
-      if (typeof result.msg !== "string" || !result.msg.trim()) throw jmError("invalidData", "JM 未返回签到结果");
-      if (result.status !== "ok" && !/Jcoin|EXP|成功|已[經经].*簽到|已[经經].*签到/.test(result.msg)) throw jmError("requestFailed", result.msg);
+      const record = jmObject(
+        await jmRaw(
+          "/daily?user_id=" + encodeURIComponent(String(uid)),
+          undefined,
+          automatic ? 2000 : 8000,
+        ),
+      );
+      if (record.daily_id === undefined || record.daily_id === null)
+        throw jmError("invalidData", "JM 未返回签到活动编号");
+      const result = jmWriteResult(
+        await jmRaw(
+          "/daily_chk",
+          "user_id=" +
+            encodeURIComponent(String(uid)) +
+            "&daily_id=" +
+            encodeURIComponent(String(record.daily_id)),
+          automatic ? 2000 : 8000,
+        ),
+      );
+      if (typeof result.msg !== "string" || !result.msg.trim())
+        throw jmError("invalidData", "JM 未返回签到结果");
+      if (
+        result.status !== "ok" &&
+        !/Jcoin|EXP|成功|已[經经].*簽到|已[经經].*签到/.test(result.msg)
+      )
+        throw jmError("requestFailed", result.msg);
       await oho.storage.set(key("lastCheckInDate"), today);
       await oho.storage.set(key("checkInMessage"), result.msg);
       return result.msg;
@@ -359,81 +541,119 @@ async function jmDaily(automatic) {
     }
   })();
   jmCheckIns.set(uid, task);
-  try { return await task; } finally { jmCheckIns.delete(uid); }
+  try {
+    return await task;
+  } finally {
+    jmCheckIns.delete(uid);
+  }
 }
 async function jmSetFavorite(comicId, folderId) {
   const id = jmId(comicId);
   const previous = jmWrites.get(id) || Promise.resolve();
-  const operation = previous.catch(() => {}).then(async () => {
-    await jmRequireLogin();
-    if (folderId !== null && (typeof folderId !== "string" || !/^\d+$/.test(folderId) || folderId === "0")) throw jmError("invalidData", "请选择可写的收藏夹");
-    const pendingKey = "uncertainFavorite:" + jmId(await oho.storage.get("uid")) + ":" + id;
-    const pending = await oho.storage.get(pendingKey);
-    if (pending && pending.stage === "move" && folderId !== null) throw jmError("outcomeUnknown", "上次移动结果未确认，请在网站核对并处理；为避免重复移动，已停止本次操作");
-    const state = await jmState(id, false);
-    if (state.isFavorited === null) throw jmError("stateUnknown", "无法确认当前收藏状态，未执行操作");
-    const desired = folderId !== null;
-    if (state.isFavorited !== desired) {
-      // Persist intent before sending: a runtime timeout must not erase uncertainty.
-      // Cancellation must not erase an unresolved move lock unless confirmed.
-      const keepMoveLock = pending && pending.stage === "move" && !desired;
-      if (!keepMoveLock) await oho.storage.set(pendingKey, { stage: "toggle", desired });
-      let result;
-      try { result = jmConfirmWrite(await jmRaw("/favorite", "aid=" + id)); }
-      catch (error) {
+  const operation = previous
+    .catch(() => {})
+    .then(async () => {
+      await jmRequireLogin();
+      if (
+        folderId !== null &&
+        (typeof folderId !== "string" || !/^\d+$/.test(folderId) || folderId === "0")
+      )
+        throw jmError("invalidData", "请选择可写的收藏夹");
+      const pendingKey = "uncertainFavorite:" + jmId(await oho.storage.get("uid")) + ":" + id;
+      const pending = await oho.storage.get(pendingKey);
+      if (pending && pending.stage === "move" && folderId !== null)
+        throw jmError(
+          "outcomeUnknown",
+          "上次移动结果未确认，请在网站核对并处理；为避免重复移动，已停止本次操作",
+        );
+      const state = await jmState(id, false);
+      if (state.isFavorited === null)
+        throw jmError("stateUnknown", "无法确认当前收藏状态，未执行操作");
+      const desired = folderId !== null;
+      if (state.isFavorited !== desired) {
+        // Persist intent before sending: a runtime timeout must not erase uncertainty.
+        // Cancellation must not erase an unresolved move lock unless confirmed.
+        const keepMoveLock = pending && pending.stage === "move" && !desired;
+        if (!keepMoveLock) await oho.storage.set(pendingKey, { stage: "toggle", desired });
+        let result;
+        try {
+          result = jmConfirmWrite(await jmRaw("/favorite", "aid=" + id));
+        } catch (error) {
+          if (error.jmRejected) {
+            if (!keepMoveLock) await oho.storage.remove(pendingKey);
+            throw error;
+          }
+          let actual;
+          try {
+            actual = await jmState(id, false);
+          } catch (_) {
+            throw jmError("outcomeUnknown", "收藏请求结果未确认，请重新查询状态；不会直接重试切换");
+          }
+          if (actual.isFavorited !== desired)
+            throw jmError("outcomeUnknown", "收藏请求未确认达到目标状态，请核对后重试");
+          result = null;
+        }
+        if (result && result.type !== (desired ? "add" : "remove")) {
+          // Unknown/mismatched response must never lead to another blind toggle.
+          let actual;
+          try {
+            actual = await jmState(id, false);
+          } catch (_) {
+            throw jmError("outcomeUnknown", "无法核对收藏动作，请重新读取状态");
+          }
+          if (actual.isFavorited !== desired)
+            throw jmError("outcomeUnknown", "网站返回的收藏动作与预期不一致，请核对状态");
+        }
+        await oho.storage.remove(pendingKey);
+      } else if (pending) {
+        await oho.storage.remove(pendingKey);
+      }
+      if (!desired) return null;
+      await oho.storage.set(pendingKey, { stage: "move", folderId });
+      try {
+        jmConfirmWrite(
+          await jmRaw(
+            "/favorite_folder",
+            "type=move&folder_id=" + encodeURIComponent(folderId) + "&aid=" + id,
+          ),
+        );
+      } catch (error) {
         if (error.jmRejected) {
-          if (!keepMoveLock) await oho.storage.remove(pendingKey);
+          await oho.storage.remove(pendingKey);
           throw error;
         }
-        let actual;
-        try { actual = await jmState(id, false); } catch (_) { throw jmError("outcomeUnknown", "收藏请求结果未确认，请重新查询状态；不会直接重试切换"); }
-        if (actual.isFavorited !== desired) throw jmError("outcomeUnknown", "收藏请求未确认达到目标状态，请核对后重试");
-        result = null;
-      }
-      if (result && result.type !== (desired ? "add" : "remove")) {
-        // Unknown/mismatched response must never lead to another blind toggle.
-        let actual;
-        try { actual = await jmState(id, false); }
-        catch (_) { throw jmError("outcomeUnknown", "无法核对收藏动作，请重新读取状态"); }
-        if (actual.isFavorited !== desired) throw jmError("outcomeUnknown", "网站返回的收藏动作与预期不一致，请核对状态");
+        // A move cannot be verified cheaply: never scan folders or replay it.
+        throw jmError("outcomeUnknown", "移动结果未确认，请在网站核对；已阻止重复移动");
       }
       await oho.storage.remove(pendingKey);
-    } else if (pending) {
-      await oho.storage.remove(pendingKey);
-    }
-    if (!desired) return null;
-    await oho.storage.set(pendingKey, { stage: "move", folderId });
-    try {
-      jmConfirmWrite(await jmRaw("/favorite_folder", "type=move&folder_id=" + encodeURIComponent(folderId) + "&aid=" + id));
-    } catch (error) {
-      if (error.jmRejected) {
-        await oho.storage.remove(pendingKey);
-        throw error;
-      }
-      // A move cannot be verified cheaply: never scan folders or replay it.
-      throw jmError("outcomeUnknown", "移动结果未确认，请在网站核对；已阻止重复移动");
-    }
-    await oho.storage.remove(pendingKey);
-    return null;
-  });
+      return null;
+    });
   jmWrites.set(id, operation);
-  try { return await operation; } finally { if (jmWrites.get(id) === operation) jmWrites.delete(id); }
+  try {
+    return await operation;
+  } finally {
+    if (jmWrites.get(id) === operation) jmWrites.delete(id);
+  }
 }
 
+// Source hooks
 defineSource({
+  readingMode: "chapters",
   settings: JM_SETTINGS,
-  searchFilters: [JM_SORT_FILTER], listFilters: [JM_SORT_FILTER],
+  searchFilters: [JM_SORT_FILTER],
+  listFilters: [JM_SORT_FILTER],
   explore: [{ id: "home", title: "首页", target: { kind: "home" } }],
   favorites: { folders: true, create: true, membership: "single" },
   async getSettings() {
     await jmAuthTail;
     const uid = await oho.storage.get("uid");
-    return JM_SETTINGS.map(item => item.role === "login" ? { ...item, loggedIn: !!uid } : item);
+    return JM_SETTINGS.map((item) => (item.role === "login" ? { ...item, loggedIn: !!uid } : item));
   },
   async onAction({ key, values = {} }) {
     if (key === "login") {
       const { username, password } = values;
-      if (typeof username !== "string" || !username || typeof password !== "string" || !password) throw jmError("invalidData", "请先填写用户名和密码");
+      if (typeof username !== "string" || !username || typeof password !== "string" || !password)
+        throw jmError("invalidData", "请先填写用户名和密码");
       const epoch = ++jmAuthEpoch;
       jmRelogin = null;
       await jmQueueAuth(async () => {
@@ -450,7 +670,8 @@ defineSource({
       return { message: "已退出登录" };
     }
     if (key === "refreshDomains") {
-      const result = await jmRefreshDomains(); jmBoot = null;
+      const result = await jmRefreshDomains();
+      jmBoot = null;
       await jmContext(false);
       return { message: result.refreshed ? "域名列表已更新" : "刷新失败，已使用内置备用域名" };
     }
@@ -477,82 +698,251 @@ defineSource({
   async getHome() {
     const host = await jmImageHost();
     const data = jmArray(await jmApi("/promote?page=0"));
-    return { sections: data.filter(e => e.type !== "library" && e.type !== "novels").map((e, index) => ({
-      id: String(e.id == null ? index : e.id) + ":" + index,
-      title: String(e.title || "推荐"),
-      comics: jmArray(e.content).map(item => jmComic(item, host)),
-      more: { kind: "category", id: String(e.type === "category_id" ? e.slug : e.id), title: String(e.title || "推荐") },
-    })) };
+    return {
+      sections: data
+        .filter((e) => e.type !== "library" && e.type !== "novels")
+        .map((e, index) => ({
+          id: String(e.id == null ? index : e.id) + ":" + index,
+          title: String(e.title || "推荐"),
+          comics: jmArray(e.content).map((item) => jmComic(item, host)),
+          more: {
+            kind: "category",
+            id: String(e.type === "category_id" ? e.slug : e.id),
+            title: String(e.title || "推荐"),
+          },
+        })),
+    };
   },
   async getCategories() {
     const categories = [
-      ["最新 A 漫", "0"], ["同人", "doujin"], ["单本", "single"], ["短篇", "short"], ["其他类", "another"], ["韩漫", "hanman"], ["美漫", "meiman"], ["Cosplay", "another_cosplay"], ["3D", "3D"], ["禁漫汉化组", "禁漫漢化組"],
+      ["最新 A 漫", "0"],
+      ["同人", "doujin"],
+      ["单本", "single"],
+      ["短篇", "short"],
+      ["其他类", "another"],
+      ["韩漫", "hanman"],
+      ["美漫", "meiman"],
+      ["Cosplay", "another_cosplay"],
+      ["3D", "3D"],
+      ["禁漫汉化组", "禁漫漢化組"],
     ];
-    const keywords = (title, words) => ({ title, items: words.map(word => ({ title: word, target: { kind: "search", query: word } })) });
+    const keywords = (title, words) => ({
+      title,
+      items: words.map((word) => ({ title: word, target: { kind: "search", query: word } })),
+    });
     return [
       { title: "推荐", items: [{ title: "每周必看", target: { kind: "weekly" } }] },
-      { title: "排行", items: JM_SORTS.filter(e => ["mv", "mv_m", "mv_w", "mv_t"].includes(e.value)).map(e => ({ title: e.label, target: { kind: "ranking", sort: e.value } })) },
-      { title: "成人 A 漫", items: categories.map(([title, id]) => ({ title, target: { kind: "category", id } })) },
-      keywords("主题 A 漫", ["無修正", "劇情向", "青年漫", "校服", "純愛", "人妻", "教師", "百合", "Yaoi", "性轉", "NTR", "女裝", "癡女", "全彩", "女性向", "完結", "禁漫漢化組"]),
-      keywords("角色扮演", ["御姐", "熟女", "巨乳", "貧乳", "女性支配", "教師", "女僕", "護士", "泳裝", "眼鏡", "連褲襪", "其他制服", "兔女郎"]),
-      keywords("特殊题材", ["群交", "足交", "束縛", "肛交", "阿黑顏", "藥物", "扶他", "調教", "野外露出", "催眠", "自慰", "觸手", "獸交", "亞人", "怪物女孩", "皮物", "ryona", "騎大車", "CG", "重口", "獵奇", "非H", "血腥暴力", "站長推薦"]),
+      {
+        title: "排行",
+        items: JM_SORTS.filter((e) => ["mv", "mv_m", "mv_w", "mv_t"].includes(e.value)).map(
+          (e) => ({ title: e.label, target: { kind: "ranking", sort: e.value } }),
+        ),
+      },
+      {
+        title: "成人 A 漫",
+        items: categories.map(([title, id]) => ({ title, target: { kind: "category", id } })),
+      },
+      keywords("主题 A 漫", [
+        "無修正",
+        "劇情向",
+        "青年漫",
+        "校服",
+        "純愛",
+        "人妻",
+        "教師",
+        "百合",
+        "Yaoi",
+        "性轉",
+        "NTR",
+        "女裝",
+        "癡女",
+        "全彩",
+        "女性向",
+        "完結",
+        "禁漫漢化組",
+      ]),
+      keywords("角色扮演", [
+        "御姐",
+        "熟女",
+        "巨乳",
+        "貧乳",
+        "女性支配",
+        "教師",
+        "女僕",
+        "護士",
+        "泳裝",
+        "眼鏡",
+        "連褲襪",
+        "其他制服",
+        "兔女郎",
+      ]),
+      keywords("特殊题材", [
+        "群交",
+        "足交",
+        "束縛",
+        "肛交",
+        "阿黑顏",
+        "藥物",
+        "扶他",
+        "調教",
+        "野外露出",
+        "催眠",
+        "自慰",
+        "觸手",
+        "獸交",
+        "亞人",
+        "怪物女孩",
+        "皮物",
+        "ryona",
+        "騎大車",
+        "CG",
+        "重口",
+        "獵奇",
+        "非H",
+        "血腥暴力",
+        "站長推薦",
+      ]),
     ];
   },
   async getListFilters({ target }) {
     if (target && target.kind === "weekly") {
       const data = jmObject(await jmApi("/week"));
-      const options = jmArray(data.categories).map(e => ({ value: String(e.id), label: String(e.time) }));
+      const options = jmArray(data.categories).map((e) => ({
+        value: String(e.id),
+        label: String(e.time),
+      }));
       if (!options.length) throw jmError("notFound", "暂无每周必看期数");
       return [
         { key: "period", type: "dropdown", label: "期数", default: options[0].value, options },
-        { key: "type", type: "dropdown", label: "类型", default: "manga", options: [{ value: "manga", label: "日漫" }, { value: "hanman", label: "韩漫" }, { value: "another", label: "其他" }] },
+        {
+          key: "type",
+          type: "dropdown",
+          label: "类型",
+          default: "manga",
+          options: [
+            { value: "manga", label: "日漫" },
+            { value: "hanman", label: "韩漫" },
+            { value: "another", label: "其他" },
+          ],
+        },
       ];
     }
-    return [{ ...JM_SORT_FILTER, default: target && target.kind === "ranking" ? jmSort({ sort: target.sort }) : "mr" }];
+    return [
+      {
+        ...JM_SORT_FILTER,
+        default: target && target.kind === "ranking" ? jmSort({ sort: target.sort }) : "mr",
+      },
+    ];
   },
   async search({ query, page, filters = {} }) {
     jmPage(page);
     if (typeof query !== "string") throw jmError("invalidData", "无效关键词");
     const host = await jmImageHost();
-    const data = jmObject(await jmApi("/search?search_query=" + encodeURIComponent(query.trim()).replace(/%20/g, "+") + "&o=" + jmSort(filters) + (page > 1 ? "&page=" + page : "")));
-    return { items: jmArray(data.content).map(e => jmComic(e, host)), totalPages: jmTotal(data.total, 80) };
+    const data = jmObject(
+      await jmApi(
+        "/search?search_query=" +
+          encodeURIComponent(query.trim()).replace(/%20/g, "+") +
+          "&o=" +
+          jmSort(filters) +
+          (page > 1 ? "&page=" + page : ""),
+      ),
+    );
+    return {
+      items: jmArray(data.content).map((e) => jmComic(e, host)),
+      totalPages: jmTotal(data.total, 80),
+    };
   },
   async getList({ target, page, filters = {} }) {
-    jmPage(page); jmObject(target);
+    jmPage(page);
+    jmObject(target);
     if (target.kind === "search") return this.search({ query: target.query, page, filters });
     const host = await jmImageHost();
     if (target.kind === "weekly") {
-      if (!filters.period || !["manga", "hanman", "another"].includes(filters.type)) throw jmError("invalidData", "请选择每周必看的期数和类型");
+      if (!filters.period || !["manga", "hanman", "another"].includes(filters.type))
+        throw jmError("invalidData", "请选择每周必看的期数和类型");
       if (page > 1) return { items: [], singlePage: true };
-      const data = jmObject(await jmApi("/week/filter?id=" + encodeURIComponent(filters.period) + "&type=" + encodeURIComponent(filters.type) + "&page=0"));
-      return { items: jmArray(data.list).map(e => jmComic(e, host)), singlePage: true };
+      const data = jmObject(
+        await jmApi(
+          "/week/filter?id=" +
+            encodeURIComponent(filters.period) +
+            "&type=" +
+            encodeURIComponent(filters.type) +
+            "&page=0",
+        ),
+      );
+      return { items: jmArray(data.list).map((e) => jmComic(e, host)), singlePage: true };
     }
-    if (!["home", "category", "ranking"].includes(target.kind)) throw jmError("unsupported", "未知的 JM 栏目");
+    if (!["home", "category", "ranking"].includes(target.kind))
+      throw jmError("unsupported", "未知的 JM 栏目");
     const category = target.kind === "category" ? String(target.id) : "0";
-    const data = jmObject(await jmApi("/categories/filter?o=" + jmSort(filters, target.sort || "mr") + "&c=" + encodeURIComponent(category) + "&page=" + page));
-    return { items: jmArray(data.content).map(e => jmComic(e, host)), totalPages: jmTotal(data.total, 80) };
+    const data = jmObject(
+      await jmApi(
+        "/categories/filter?o=" +
+          jmSort(filters, target.sort || "mr") +
+          "&c=" +
+          encodeURIComponent(category) +
+          "&page=" +
+          page,
+      ),
+    );
+    return {
+      items: jmArray(data.content).map((e) => jmComic(e, host)),
+      totalPages: jmTotal(data.total, 80),
+    };
   },
   async getComic({ comicId }) {
     const id = jmId(comicId);
     const host = await jmImageHost();
     const data = await jmAlbum(id);
     const timestamp = Number(data.addtime);
-    const updated = Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp * 1000).toISOString().slice(0, 10) : null;
-    const infoTags = [["更新", updated], ["浏览", jmDisplayCount(data.total_views)], ["点赞", jmDisplayCount(data.likes)]]
+    const updated =
+      Number.isFinite(timestamp) && timestamp > 0
+        ? new Date(timestamp * 1000).toISOString().slice(0, 10)
+        : null;
+    const infoTags = [
+      ["更新", updated],
+      ["浏览", jmDisplayCount(data.total_views)],
+      ["点赞", jmDisplayCount(data.likes)],
+    ]
       .filter(([, value]) => value !== null)
       .map(([group, value]) => ({ kind: "metadata", group, name: String(value) }));
     return {
-      id, title: String(data.name || "JM" + id), coverUrl: jmCover(host, id), description: String(data.description || ""),
-      tags: [...jmTags(data.author, "作者", "author"), ...jmTags(data.tags, "标签", "genre"), ...jmTags(data.works, "作品", "work"), ...jmTags(data.actors, "角色", "character"), ...infoTags],
-      related: jmArray(data.related_list || []).map(e => jmComic(e, host)),
+      id,
+      title: String(data.name || "JM" + id),
+      coverUrl: jmCover(host, id),
+      description: String(data.description || ""),
+      tags: [
+        ...jmTags(data.author, "作者", "author"),
+        ...jmTags(data.tags, "标签", "genre"),
+        ...jmTags(data.works, "作品", "work"),
+        ...jmTags(data.actors, "角色", "character"),
+        ...infoTags,
+      ],
+      related: jmArray(data.related_list || []).map((e) => jmComic(e, host)),
     };
   },
   async getChapters({ comicId, cursor }) {
     const id = jmId(comicId);
-    if (cursor !== undefined && cursor !== null) throw jmError("invalidData", "JM 目录没有后续分页");
+    if (cursor !== undefined && cursor !== null)
+      throw jmError("invalidData", "JM 目录没有后续分页");
     const data = await jmAlbum(id);
-    const series = jmArray(data.series || []).slice().sort((a, b) => Number(a.sort) - Number(b.sort));
-    return { items: series.length ? series.map((e, index) => ({ id: jmId(e.id), title: typeof e.name === "string" && e.name.trim() ? e.name.trim() : "第" + (index + 1) + "话", order: index + 1 })) : [{ id, title: "第1话", order: 1 }], nextCursor: null, totalPages: 1 };
+    const series = jmArray(data.series || [])
+      .slice()
+      .sort((a, b) => Number(a.sort) - Number(b.sort));
+    return {
+      items: series.length
+        ? series.map((e, index) => ({
+            id: jmId(e.id),
+            title:
+              typeof e.name === "string" && e.name.trim()
+                ? e.name.trim()
+                : "第" + (index + 1) + "话",
+            order: index + 1,
+          }))
+        : [{ id, title: "第1话", order: 1 }],
+      nextCursor: null,
+      totalPages: 1,
+    };
   },
   async getChapter({ comicId, chapterId }) {
     jmId(comicId);
@@ -560,23 +950,32 @@ defineSource({
     const data = jmObject(await jmApi("/chapter?id=" + id));
     const images = jmArray(data.images);
     if (!images.length) throw jmError("notFound", "章节没有图片");
-    return { title: String(data.name || "章节 " + id), pages: images.map((name, index) => {
-      if (typeof name !== "string" || !/^[a-zA-Z0-9_.-]+$/.test(name)) throw jmError("invalidData", "无效的图片文件名");
-      return { id: String(index) + ":" + name, filename: name };
-    }) };
+    return {
+      title: String(data.name || "章节 " + id),
+      pages: images.map((name, index) => {
+        if (typeof name !== "string" || !/^[a-zA-Z0-9_.-]+$/.test(name))
+          throw jmError("invalidData", "无效的图片文件名");
+        return { id: String(index) + ":" + name, filename: name };
+      }),
+    };
   },
   async resolveImage({ comicId, chapterId, page }) {
-    jmId(comicId); const id = jmId(chapterId);
-    if (!page || typeof page.filename !== "string" || !/^[a-zA-Z0-9_.-]+$/.test(page.filename)) throw jmError("invalidData", "无效页面");
+    jmId(comicId);
+    const id = jmId(chapterId);
+    if (!page || typeof page.filename !== "string" || !/^[a-zA-Z0-9_.-]+$/.test(page.filename))
+      throw jmError("invalidData", "无效页面");
     const host = await jmImageHost(true);
-    const result = { url: host + "/media/photos/" + id + "/" + encodeURIComponent(page.filename), headers: jmHeaders(true) };
+    const result = {
+      url: host + "/media/photos/" + id + "/" + encodeURIComponent(page.filename),
+      headers: jmHeaders(true),
+    };
     const episode = Number(id);
     if (episode < 220980 || /\.gif$/i.test(page.filename)) return result;
     const name = page.filename.replace(/\.[^.]+$/, "");
     let strips = 10;
     if (episode >= 268850) {
       const hash = await jmMd5(id + name);
-      strips = hash.charCodeAt(hash.length - 1) % (episode > 421926 ? 8 : 10) * 2 + 2;
+      strips = (hash.charCodeAt(hash.length - 1) % (episode > 421926 ? 8 : 10)) * 2 + 2;
     }
     result.transform = { strips };
     return result;
@@ -588,7 +987,8 @@ defineSource({
   },
   async transformImage({ bytes, context }) {
     const strips = context && context.strips;
-    if (!Number.isInteger(strips) || strips < 2 || strips > 20) throw jmError("invalidData", "无效的图片重排参数");
+    if (!Number.isInteger(strips) || strips < 2 || strips > 20)
+      throw jmError("invalidData", "无效的图片重排参数");
     const { width, height } = await oho.image.info(bytes);
     if (height < strips) throw jmError("invalidData", "图片高度不足以重排");
     const block = Math.floor(height / strips);
@@ -613,12 +1013,21 @@ defineSource({
     for (let i = 0; i < rows.length; i++) {
       const row = jmObject(rows[i]);
       const nodes = await oho.html.select(String(row.content || ""), "body");
-      const content = nodes.length ? nodes[0].text : String(row.content || "").replace(/<[^>]*>/g, "");
-      const comment = { id: String(row.CID || row.id || page + ":" + i), author: String(row.username || "匿名"), content: content || "（空评论）" };
-      if (typeof row.photo === "string" && /^[a-zA-Z0-9_.-]+$/.test(row.photo)) comment.avatarUrl = host + "/media/users/" + encodeURIComponent(row.photo);
+      const content = nodes.length
+        ? nodes[0].text
+        : String(row.content || "").replace(/<[^>]*>/g, "");
+      const comment = {
+        id: String(row.CID || row.id || page + ":" + i),
+        author: String(row.username || "匿名"),
+        content: content || "（空评论）",
+      };
+      if (typeof row.photo === "string" && /^[a-zA-Z0-9_.-]+$/.test(row.photo))
+        comment.avatarUrl = host + "/media/users/" + encodeURIComponent(row.photo);
       const timestamp = Number(row.addtime);
-      if (Number.isFinite(timestamp) && timestamp > 0) comment.createdAt = new Date(timestamp * 1000).toISOString();
-      else if (typeof row.addtime === "string" && row.addtime.trim()) comment.timeText = row.addtime;
+      if (Number.isFinite(timestamp) && timestamp > 0)
+        comment.createdAt = new Date(timestamp * 1000).toISOString();
+      else if (typeof row.addtime === "string" && row.addtime.trim())
+        comment.timeText = row.addtime;
       items.push(comment);
     }
     return { items, totalPages: jmTotal(data.total, 6) };
@@ -627,37 +1036,68 @@ defineSource({
     await jmRequireLogin();
     const data = jmObject(await jmApi("/favorite"));
     // The aggregate view permits global cancellation, never add/move/delete.
-    return [{ id: "0", name: "全部", capabilities: ["remove"] }, ...jmArray(data.folder_list).filter(e => String(e.FID) !== "0").map(e => ({ id: String(e.FID), name: String(e.name), capabilities: ["delete", "add", "remove"] }))];
+    return [
+      { id: "0", name: "全部", capabilities: ["remove"] },
+      ...jmArray(data.folder_list)
+        .filter((e) => String(e.FID) !== "0")
+        .map((e) => ({
+          id: String(e.FID),
+          name: String(e.name),
+          capabilities: ["delete", "add", "remove"],
+        })),
+    ];
   },
   async getFavoriteComics({ folderId, page }) {
-    await jmRequireLogin(); jmPage(page);
-    if (typeof folderId !== "string" || !/^\d+$/.test(folderId)) throw jmError("invalidData", "无效收藏夹");
+    await jmRequireLogin();
+    jmPage(page);
+    if (typeof folderId !== "string" || !/^\d+$/.test(folderId))
+      throw jmError("invalidData", "无效收藏夹");
     const host = await jmImageHost();
     const order = (await oho.settings.get("favoriteOrder")) || "mr";
     if (order !== "mr" && order !== "mp") throw jmError("invalidData", "无效收藏夹排序");
-    const data = jmObject(await jmApi("/favorite?folder_id=" + encodeURIComponent(folderId) + "&page=" + page + "&o=" + order));
-    return { items: jmArray(data.list).map(e => jmComic(e, host)), totalPages: jmTotal(data.total, 20) };
+    const data = jmObject(
+      await jmApi(
+        "/favorite?folder_id=" + encodeURIComponent(folderId) + "&page=" + page + "&o=" + order,
+      ),
+    );
+    return {
+      items: jmArray(data.list).map((e) => jmComic(e, host)),
+      totalPages: jmTotal(data.total, 20),
+    };
   },
   async createFavoriteFolder({ name }) {
     await jmRequireLogin();
     if (typeof name !== "string" || !name.trim()) throw jmError("invalidData", "请输入收藏夹名称");
     const before = jmObject(await jmRaw("/favorite"));
-    const known = new Set(jmArray(before.folder_list).map(e => String(e.FID)));
-    const result = jmWriteResult(await jmRaw("/favorite_folder", "type=add&folder_name=" + encodeURIComponent(name.trim())));
+    const known = new Set(jmArray(before.folder_list).map((e) => String(e.FID)));
+    const result = jmWriteResult(
+      await jmRaw("/favorite_folder", "type=add&folder_name=" + encodeURIComponent(name.trim())),
+    );
     if (result.FID || result.folder_id) return { id: String(result.FID || result.folder_id) };
     const after = jmObject(await jmRaw("/favorite"));
-    const added = jmArray(after.folder_list).filter(e => !known.has(String(e.FID)) && e.name === name.trim());
-    if (added.length !== 1) throw jmError("outcomeUnknown", "收藏夹可能已创建，请刷新后核对，不要重复创建");
+    const added = jmArray(after.folder_list).filter(
+      (e) => !known.has(String(e.FID)) && e.name === name.trim(),
+    );
+    if (added.length !== 1)
+      throw jmError("outcomeUnknown", "收藏夹可能已创建，请刷新后核对，不要重复创建");
     return { id: String(added[0].FID) };
   },
   async deleteFavoriteFolder({ folderId }) {
     await jmRequireLogin();
-    if (typeof folderId !== "string" || !/^\d+$/.test(folderId) || folderId === "0") throw jmError("invalidData", "不可删除此收藏视图");
-    jmConfirmWrite(await jmRaw("/favorite_folder", "type=del&folder_id=" + encodeURIComponent(folderId)));
+    if (typeof folderId !== "string" || !/^\d+$/.test(folderId) || folderId === "0")
+      throw jmError("invalidData", "不可删除此收藏视图");
+    jmConfirmWrite(
+      await jmRaw("/favorite_folder", "type=del&folder_id=" + encodeURIComponent(folderId)),
+    );
     return null;
   },
   async getFavoriteStates({ comicIds }) {
-    if (!Array.isArray(comicIds) || comicIds.length > 200 || new Set(comicIds).size !== comicIds.length) throw jmError("invalidData", "无效收藏状态请求");
+    if (
+      !Array.isArray(comicIds) ||
+      comicIds.length > 200 ||
+      new Set(comicIds).size !== comicIds.length
+    )
+      throw jmError("invalidData", "无效收藏状态请求");
     const ids = comicIds.map(jmId);
     const result = new Array(ids.length);
     let next = 0;
@@ -667,13 +1107,18 @@ defineSource({
     async function worker() {
       while (!failure && next < ids.length) {
         const index = next++;
-        try { result[index] = await jmState(ids[index]); }
-        catch (error) { failure = error; }
+        try {
+          result[index] = await jmState(ids[index]);
+        } catch (error) {
+          failure = error;
+        }
       }
     }
     await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
     if (failure) throw failure;
     return result;
   },
-  async setFavorite({ comicId, folderId }) { return jmSetFavorite(comicId, folderId); },
+  async setFavorite({ comicId, folderId }) {
+    return jmSetFavorite(comicId, folderId);
+  },
 });
