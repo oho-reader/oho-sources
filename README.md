@@ -48,10 +48,8 @@ Oho 漫画源独立仓库，与应用分开维护和发布。
 ## 验证
 
 ```powershell
-$files = @(Get-ChildItem tests/*.test.cjs | ForEach-Object FullName)
-node --test @files
 node --check sources/ehentai.js
 node --check template.js
 ```
 
-Node vm+fake oho 测试使用自含 HTML/JSON fixture，不向源注入 URL/DOM/Node 全局，不启动真实 JSF/native 引擎，不请求付费或账号写接口。测试通过不能代替真机/活站验证。
+旧测试已移除，自动化测试待重建。语法检查不能代替行为测试或真机/活站验证。

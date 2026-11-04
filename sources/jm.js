@@ -313,6 +313,7 @@ function jmComic(data, host) {
   return {
     id, title: String(data.name || data.title || "JM" + id), coverUrl: jmCover(host, id),
     description: String(data.description || ""),
+    listSubtitleTagGroups: ["作者"],
     tags: [...jmTags(data.author, "作者", "author"), ...jmTags(data.category && data.category.title, "分类", "genre"), ...jmTags(data.category_sub && data.category_sub.title, "分类", "genre")],
   };
 }

@@ -364,7 +364,7 @@ async function gallery(comicId) {
 function detailSummary(data) {
   const tags=detailTags(data);
   return {id:idOf(data.id),title:data.title,subtitle:(data.artists||[]).map(n=>n.artist).join(' '),coverUrl:data.files.length?thumbnail(data.files[0].hash,true):null,
-    tags,description:[data.type,dateText(data.date)].filter(Boolean).join('\n'),...(data.language?{badge:{text:data.language.replace(/^[a-z]/,c=>c.toUpperCase()),tagGroup:'language'}}:{})};
+    listSubtitleTagGroups:['artists','groups'],tags,description:[data.type,dateText(data.date)].filter(Boolean).join('\n'),...(data.language?{badge:{text:data.language.replace(/^[a-z]/,c=>c.toUpperCase()),tagGroup:'language'}}:{})};
 }
 async function select(html,css) {
   if(/^\s*<(?:td|th)\b/i.test(html)) html='<table><tbody><tr>'+html+'</tr></tbody></table>';
@@ -399,7 +399,8 @@ async function summary(gid) {
     if(name) tags.push(tag(ns,name));
   }
   const hash=images.map(img=>/\/([a-f0-9]{64})\./.exec(img.attributes['data-src']||img.attributes.src||'')?.[1]).find(Boolean);
-  return {id,title:title.text.trim(),subtitle:artists.map(a=>a.text.trim()).join(' '),coverUrl:hash?thumbnail(hash,true):null,tags,
+  return {id,title:title.text.trim(),subtitle:artists.map(a=>a.text.trim()).join(' '),coverUrl:hash?thumbnail(hash,true):null,
+    listSubtitleTagGroups:['artists','groups'],tags,
     description:[type,dateText(dates[0]?.text.trim())].filter(Boolean).join('\n'),...(language?{badge:{text:language.replace(/^[a-z]/,c=>c.toUpperCase()),tagGroup:'language'}}:{})};
 }
 async function summaries(ids) { return pool(ids,summary); }

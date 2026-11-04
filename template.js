@@ -50,9 +50,11 @@ const comic = {
   id: "demo", // Stable source-local ID, never a list index.
   title: "Demo comic",
   subtitle: "Original demo title", // Optional; may contain author text; no automatic author fallback.
-  // Optional listSubtitleTagGroup:'作者': all lists use that group's translated
-  // tag labels joined with '、', hiding the subtitle if no tags match.
-  // Detail still uses subtitle. null restores the default list subtitle.
+  // Optional listSubtitleTagGroups:['作者','团队']: lists use these groups in order,
+  // joining translated labels with '、' within groups and ' / ' between nonempty groups.
+  // Matching groups are hidden from list tags; no matches hides the list subtitle.
+  // Groups must be nonempty, unique strings; [] hides the subtitle, null restores default.
+  // Details retain all tags and show subtitle in full with text selection.
   footer: "174 likes", // Optional plain text for source lists; library pages replace it.
   // Optional corner label: badge:{text:'English',tagGroup:'language'}.
   // tagGroup hides matching tags ONLY while this badge is shown in a list.

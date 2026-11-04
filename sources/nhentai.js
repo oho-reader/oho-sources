@@ -178,6 +178,7 @@ function fromApi(item) {
   for (const language of languageTags) if (ids.includes(language.id) && !tags.some(tag => tag.group === '语言' && tag.name === language.name)) tags.push(siteTag({type:'language', id:language.id, name:language.name}));
   const language = languageTags.find(value => ids.includes(value.id) || tags.some(tag => tag.group === '语言' && tag.name.toLowerCase() === value.name));
   return {id, title:String(name), subtitle:title.english && title.english !== name ? String(title.english) : null,
+    listSubtitleTagGroups:[groupNames.artist, groupNames.group],
     coverUrl:mediaUrl(item.cover || item.thumbnail, true), tags,
     badge:language ? {text:language.label, tagGroup:'语言'} : null};
 }
@@ -218,7 +219,8 @@ async function htmlComic(node) {
   if (!name) return null;
   const classes = node.attributes.class || '';
   const language = /\blang-cn\b/.test(classes) ? languageTags[0] : /\blang-gb\b/.test(classes) ? languageTags[1] : /\blang-jp\b/.test(classes) ? languageTags[2] : null;
-  return {id:comicId(match[1]), title:name, coverUrl:mediaUrl(img?.attributes['data-src'] || img?.attributes.src, true),
+  return {id:comicId(match[1]), title:name, listSubtitleTagGroups:[groupNames.artist, groupNames.group],
+    coverUrl:mediaUrl(img?.attributes['data-src'] || img?.attributes.src, true),
     tags:language ? [siteTag({type:'language', id:language.id, name:language.name})] : [],
     badge:language ? {text:language.label, tagGroup:'语言'} : null};
 }
@@ -260,6 +262,7 @@ async function htmlDetail(id) {
   if (count) tags.push({kind:'metadata', group:'页数', name:count});
   const related = (await pool(await select(html, '#related-container .gallery, #related .gallery'), htmlComic)).filter(Boolean);
   return {id, title:secondaryTitle || mainTitle, subtitle:secondaryTitle && mainTitle !== secondaryTitle ? mainTitle : null,
+    listSubtitleTagGroups:[groupNames.artist, groupNames.group],
     coverUrl:mediaUrl(image?.attributes['data-src'] || image?.attributes.src, true), tags, related};
 }
 async function galleryData(id, params = {}) {
