@@ -35,8 +35,8 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `getThumbnails` | `{comicId,cursor:null\|string}` | ThumbnailPage | 否；详情底部懒加载 |
 | `resolveImage` | `{comicId,chapterId?,pageIndex,page}` | ImageRequest | 是；gallery 不传 chapterId |
 | `onImageError` | `{comicId,chapterId?,pageIndex,page,request,error,attempt}` | ImageRequest 或 null | 否 |
-| `search` | `{query,filters,page}` 或 `{query,filters,cursor}` | ComicPage | 否 |
-| `getList` | `{target,filters,page}` 或 `{target,filters,cursor}` | ComicPage | 否 |
+| `search` | `{query,filters,page}`、`{query,filters,cursor}` 或 `{query,filters,seek}` | ComicPage | 否 |
+| `getList` | `{target,filters,page}`、`{target,filters,cursor}` 或 `{target,filters,seek}` | ComicPage | 否 |
 | `getHome` | `{target}` | `{sections: HomeSection[]}` | 否；动态分区首页 |
 | `getListFilters` | `{target}` | dropdown/multiselect Setting[] | 否；有此 hook 时必须有 getList |
 | `getComments` | `{comicId,page}` | CommentPage | 否；只读 |
@@ -49,7 +49,7 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `onAction` | `{key,values}` | `null` 或 `{message?}` | 有按钮时必需 |
 | `onSettingChanged` | `{key,value}` | null | 否 |
 | `getFavoriteFolders` | `{}` | FavoriteFolder[] | 声明 favorites 时必需 |
-| `getFavoriteComics` | `{folderId,page}` 或 `{folderId,cursor}` | FavoriteComicPage | 声明 favorites 时必需 |
+| `getFavoriteComics` | `{folderId,page}`、`{folderId,cursor}` 或 `{folderId,seek}` | FavoriteComicPage | 声明 favorites 时必需 |
 | `getFavoriteStates` | `{comicIds}` | FavoriteState[] | single membership 必需，其他源可选 |
 | `setFavorite` | `{comicId,folderId:string\|null}` | null | single membership 必需；目标状态，不是 toggle |
 | `createFavoriteFolder` | `{name}` | `{id}` | favorites.create 为 true 时必需 |
@@ -122,11 +122,54 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 // 各方法独立声明；不声明或声明 'page' 保持页码模式。
 // cursor 模式只传 cursor（首次 null），不传 page：
 {items: [], nextCursor: null} // 每批必填；末批 null，非末批非空 opaque string
-// 不返回伪造 totalPages；cursor 模式 UI 不展示总页数或页码跳转，
-// 仅顺序下一批和已加载批次的上一批，刷新从 cursor:null 开始。
-// nextCursor 不得重复/循环。未知总数不能用固定上限代替。
-// cursor 需绑定 query/filters/target/folder/domain，验证其中的 URL 与参数，
+// 不返回伪造 totalPages，不提供绝对页码跳转，也不得逐页补齐模拟跳页。
+// 可选 prevCursor:null|string：官网上一批；未提供时只能返回本地已加载批次。
+// nextCursor 不得重复/循环；上一批返回旧位置不属于下一批游标循环。
+// 所有列表刷新都强制请求首页 cursor:null，不在当前位置刷新。
+// cursor 需绑定 query/filters/target/folder/domain/account，验证其中的 URL 与参数，
 // 只允许预期只读路径，不得接受任意 URL、跨域 Cookie 泄露或写 endpoint。
+
+// 可选通用定位能力：仍是 cursor 模式，不增加源专用 hook 或分页栏分支。
+// search/getList/getFavoriteComics 均可按本次列表结果声明；不是源级全局开关。
+{
+  items: [], nextCursor: "next-token", prevCursor: "previous-token",
+  position: "opaque-current-position",
+  seek: {
+    directions: [
+      {id: "newer", label: "跳向更新"},
+      {id: "older", label: "跳向更早"}
+    ],
+    types: [
+      {kind: "timeOffset", units: ["day", "week", "month", "year"], directions: ["newer", "older"]},
+      {kind: "date", directions: ["newer", "older"]},
+      {kind: "identifier", label: "GID", format: "digits", directions: ["newer", "older"]}
+    ]
+  }
+}
+// position：同一列表上下文内稳定且唯一的不透明位置标识；无需是页码或 URL。
+// 提供 seek 时必需 position。宿主不解析 position/cursor/direction ID。
+// directions/types 均非空且 ID/kind 唯一；各类型必须声明非空 directions 子集。
+// label 可覆盖类型名称；identifier 的 format 可省略（任意非空字符串）或为 digits。
+// units 仅 timeOffset 使用，必须是 day/week/month/year 的非空、不重复子集。
+// 未提供 seek 则没有定位入口；边界可只提供可用方向。singlePage:true 不得提供定位。
+// 页码模式不得返回 position/prevCursor/seek；不为其他源模拟网站没有的能力。
+
+// 定位请求：复用原列表 hook，保留 query/filters/target/folderId 上下文。
+// seek 与 page/cursor 字段互斥，即使 cursor:null 也不能同时传入。
+{query: "example", filters: {}, seek: {
+  anchor: "opaque-current-position", kind: "timeOffset", value: 1,
+  unit: "day", direction: "older"
+}}
+// timeOffset.value 为正整数；date.value 为有效 YYYY-MM-DD；
+// identifier.value 为非空字符串，digits 时仅允许 ASCII 数字；后两者不得传 unit。
+// direction 必须属于当前类型声明的 directions。源仍须校验锚点上下文及全部输入。
+// 网站 jump/seek/ID 参数、日期边界、方向和锚点换算完全由源实现。
+// 返回相同 ComicPage/FavoriteComicPage，不返回绝对页码或伪造总数。
+// 宿主显示“跳转”并按声明生成类型、单位及方向控件，不硬编码源名或 GID。
+// 定位成功仅替换当前导航序列，不删除旧位置的缓存；失败保留原结果，可重试。
+// 缓存隔离源版本/设置及完整列表上下文，按请求和 position 保存至 app 会话结束。
+// 不为定位缓存设置 TTL 或页数淘汰；刷新更新首页缓存，其他位置缓存继续保留。
+// 反向相同偏移不代表同一位置，宿主不得推算或伪造这种缓存命中。
 
 // ChapterPage：getChapters 始终使用游标分页，与列表 pagination 声明无关。
 {items: [], nextCursor: "opaque-token", totalPages: 10}

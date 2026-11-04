@@ -147,11 +147,19 @@ test('search cursor binds query filters domain; rejects arbitrary endpoint/cross
     const t=JSON.parse(p.nextCursor);t.url=url;const n=requests.length;await err(source.search({query:'test',cursor:JSON.stringify(t)}),'invalidData');assert.equal(requests.length,n);
   }
 });
-test('latest popular watched consume dnext and cursor target binding',async()=>{
+test('popular is fixed single-page; latest and watched bind continuation cursors',async()=>{
   for(const kind of ['latest','popular','watched']){
     const path=kind==='latest'?'/':'/'+kind;const next=EH+path+'?f_search=&f_cats=0&next=2';
     const jar=new Map([[EH,Object.entries(creds()).map(([name,value])=>({name,value}))]]);
-    const {source}=load(()=>list('gl1t',EH,next),{jar});const p=await source.getList({target:{kind}});assert.ok(p.nextCursor);
+    const {source}=load(()=>list('gl1t',EH,next),{jar});const p=await source.getList({target:{kind}});
+    if(kind==='popular') {
+      assert.equal(p.items.length,1);assert.equal(p.singlePage,true);assert.equal(p.nextCursor,null);
+      for(const key of ['prevCursor','position','seek'])assert.equal(p[key],undefined);
+      await err(source.getList({target:{kind},cursor:'unexpected'}),'invalidData');
+      await err(source.getList({target:{kind},seek:{}}),'invalidData');
+      continue;
+    }
+    assert.ok(p.nextCursor);
     await err(source.getList({target:{kind:kind==='latest'?'popular':'latest'},cursor:p.nextCursor}),'invalidData');
   }
 });

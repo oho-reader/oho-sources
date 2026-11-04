@@ -216,9 +216,42 @@ async function matchesRanking(html,comic,values) {
   if(values.language && values.language!=='none' && !comic.tags.some(t=>t.group==='language' && t.name===values.language)) return false;
   return true;
 }
-async function listing({base,path,params,context,cursor,rank=false,rankFilters={}}) {
-  const extras=rank?['p']:['next','prev','seek'];
-  const url=cursorUrl(cursor,context,base,path,params,extras); const html=await request(url);
+// Protocol: https://e-hentai.org/z/0381/ehg_index.c.js, update_jump_mode.
+// Prev seeks newer, Next seeks older. Never infer directions from page numbers.
+function seekUrl(seek,context,base,path,params,extras) {
+  let anchor; try { anchor=JSON.parse(seek.anchor); } catch(_) { fail('invalidData','定位锚点损坏'); }
+  if(!anchor || anchor.v!==1 || anchor.context!==context || !['newer','older'].includes(seek.direction)) fail('invalidData','定位上下文或方向不匹配');
+  validateReadUrl(anchor.url,base,path,params,extras);
+  const link=seek.direction==='newer'?anchor.prev:anchor.next;
+  if(typeof link!=='string' || !link) fail('invalidData','当前位置不支持此方向');
+  validateReadUrl(link,base,path,params,extras);
+  const values=query(link); delete values.jump; delete values.seek;
+  const key=seek.direction==='newer'?'prev':'next';
+  delete values[key==='prev'?'next':'prev'];
+  if(!/^[1-9]\d*$/.test(values[key]||'')) fail('invalidData','定位链接缺少方向锚点');
+  if(seek.kind==='timeOffset') {
+    const suffix={day:'d',week:'w',month:'m',year:'y'}[seek.unit];
+    if(!suffix || !Number.isSafeInteger(seek.value) || seek.value<1) fail('invalidData','无效时间偏移');
+    values.jump=String(seek.value)+suffix;
+  } else if(seek.kind==='date') {
+    if(typeof seek.value!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(seek.value)) fail('invalidData','无效定位日期');
+    const date=new Date(seek.value+'T00:00:00Z');
+    if(!Number.isFinite(date.getTime()) || date.toISOString().slice(0,10)!==seek.value) fail('invalidData','无效定位日期');
+    values.seek=seek.value;
+  } else if(seek.kind==='identifier') {
+    if(typeof seek.value!=='string' || !/^[1-9]\d*$/.test(seek.value) || !Number.isSafeInteger(Number(seek.value)) || Number(seek.value)>=Number.MAX_SAFE_INTEGER) fail('invalidData','无效 GID');
+    values[key]=String(Number(seek.value)+(key==='prev'?-1:1));
+  } else fail('invalidData','未知定位方式');
+  return validateReadUrl(makeUrl(base,path,values),base,path,params,extras);
+}
+async function listing({base,path,params,context,cursor,seek=null,rank=false,rankFilters={},singlePage=false}) {
+  if(singlePage && (cursor!=null || seek!=null)) fail('invalidData','固定单页列表不支持分页或定位');
+  // Account changes invalidate anchors without embedding credentials in tokens.
+  const account=await oho.crypto.decode(await oho.crypto.md5(await oho.crypto.encode(cacheScope)),'hex');
+  context=JSON.stringify([context,account]);
+  const extras=rank?['p']:['next','prev','seek','jump'];
+  if(seek && (cursor!=null || rank)) fail('invalidData','定位与分页请求冲突');
+  const url=seek?seekUrl(seek,context,base,path,params,extras):cursorUrl(cursor,context,base,path,params,extras); const html=await request(url);
   const items=[]; const seen=new Set();
   for(const row of await select(html,'table.itg > tbody > tr, div.gl1t')) {
     const a=(await select(row.html,'a')).find(n=>inputId(n.attributes.href));
@@ -227,13 +260,37 @@ async function listing({base,path,params,context,cursor,rank=false,rankFilters={
     const comic=await parseComic(row.html,id);
     if(!rank || await matchesRanking(row.html,comic,rankFilters)) items.push(comic);
   }
+  if(singlePage) return {items,singlePage:true,nextCursor:null};
   let next=(await first(html,'#dnext'))?.attributes.href;
+  let prev=(await first(html,'#dprev'))?.attributes.href;
   if(rank && !next) {
     const current=Number(query(url).p||0);
     next=(await select(html,'.ptt a, .ptb a')).map(n=>n.attributes.href).find(u=>u && Number(query(u).p)===current+1);
   }
   if(next) { siteUrl(next,base); if(https(siteUrl(next,base)).host!==https(base).host) fail('invalidData','分页跨域'); next=nextReadUrl(next,base,path,params,extras); if(next===url) fail('invalidData','分页循环'); }
-  return {items,nextCursor:seen.size && next?contextToken(context,next):null};
+  if(prev) { prev=nextReadUrl(prev,base,path,params,extras); if(prev===url) fail('invalidData','分页循环'); }
+  const navigation={items,nextCursor:seen.size && next?contextToken(context,next):null,prevCursor:seen.size && prev?contextToken(context,prev):null};
+  if(!rank && await first(html,'#djumpbox, #ujumpbox')) {
+    const scripts=(await select(html,'script')).map(node=>node.text).join('\n');
+    function jumpLink(name,fallback) {
+      const match=new RegExp('\\b'+name+'\\s*=\\s*("(?:\\\\.|[^"\\\\])*")').exec(scripts);
+      let link=fallback;
+      if(match) { try { link=JSON.parse(match[1]); } catch(_) { fail('invalidData','站点定位链接损坏'); } }
+      return link?nextReadUrl(link,base,path,params,extras):null;
+    }
+    const newer=jumpLink('prevurl',prev),older=jumpLink('nexturl',next);
+    const directions=[...(newer?[{id:'newer',label:'跳向更新'}]:[]),...(older?[{id:'older',label:'跳向更早'}]:[])];
+    if(directions.length) {
+      // Canonicalize the returned window, not the jump/seek request that led
+      // here. Reaching the same window by another route keeps the same anchor.
+      const firstId=seen.values().next().value;
+      const currentUrl=firstId?makeUrl(base,path,{...params,next:String(identity(firstId).gid+1)}):url;
+      navigation.position=JSON.stringify({v:1,context,url:currentUrl,prev:newer,next:older});
+      const ids=directions.map(d=>d.id);
+      navigation.seek={directions,types:[{kind:'timeOffset',units:['day','week','month','year'],directions:ids},{kind:'date',directions:ids},{kind:'identifier',label:'GID',format:'digits',directions:ids}]};
+    }
+  }
+  return navigation;
 }
 function searchParams(queryText,values={}) {
   let selected=values.categories===undefined?Object.keys(categories):values.categories;
@@ -437,11 +494,11 @@ defineSource({
   favorites:{folders:true,membership:'single',create:false},
   explore:[{id:'latest',title:'最新',target:{kind:'latest'}},{id:'popular',title:'热门',target:{kind:'popular'}},{id:'watched',title:'关注',target:{kind:'watched'}}],
   async resolveInput({input}) { const comicId=inputId(input); return comicId?{comicId}:null; },
-  async search({query:keyword,filters:values={},cursor=null}) {
+  async search({query:keyword,filters:values={},cursor=null,seek=null}) {
     const {base}=await session(); const params=searchParams(keyword,values);
-    return listing({base,path:'/',params,context:JSON.stringify(['search',base,params]),cursor});
+    return listing({base,path:'/',params,context:JSON.stringify(['search',base,params]),cursor,seek});
   },
-  async getList({target,filters:values={},cursor=null}) {
+  async getList({target,filters:values={},cursor=null,seek=null}) {
     const s=await session(); let base=s.base,path='/',params=searchParams('',values),rank=false;
     if(target.kind==='popular') path='/popular';
     else if(target.kind==='watched') {
@@ -451,7 +508,7 @@ defineSource({
     }
     else if(target.kind==='ranking') { if(!['15','13','12','11'].includes(target.period)) fail('invalidData','未知排行'); base=EH; path='/toplist.php'; params={tl:target.period}; rank=true; }
     else if(target.kind!=='latest') fail('unsupported','未知列表');
-    return listing({base,path,params,context:JSON.stringify(['list',s.base,base,target,params,values]),cursor,rank,rankFilters:values});
+    return listing({base,path,params,context:JSON.stringify(['list',s.base,base,target,params,values]),cursor,seek,rank,rankFilters:values,singlePage:target.kind==='popular'});
   },
   async getCategories() { return [{title:'排行榜',items:[['15','昨日'],['13','本月'],['12','本年'],['11','总榜']].map(([period,title])=>({title,target:{kind:'ranking',period}}))}]; },
   async getComic({comicId}) { const {html}=await detail(comicId); return parseComic(html,comicId,true); },
@@ -501,9 +558,9 @@ defineSource({
     if(!names.size) fail('loginRequired','未识别收藏夹，请验证登录');
     return [{id:'all',name:'全部收藏',capabilities:[]},...Array.from({length:10},(_,i)=>({id:String(i),name:names.get(String(i))||'收藏 '+i,capabilities:['add','remove']}))];
   },
-  async getFavoriteComics({folderId:id,cursor=null}) {
+  async getFavoriteComics({folderId:id,cursor=null,seek=null}) {
     folderId(id,true); const {base}=await session(); const params=id==='all'?{}:{favcat:id};
-    return listing({base,path:'/favorites.php',params,context:JSON.stringify(['favorites',base,id]),cursor});
+    return listing({base,path:'/favorites.php',params,context:JSON.stringify(['favorites',base,id]),cursor,seek});
   },
   async getFavoriteStates({comicIds}) {
     if(!Array.isArray(comicIds) || comicIds.length>4 || new Set(comicIds).size!==comicIds.length) fail('invalidData','状态批次最多四册');

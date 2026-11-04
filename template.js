@@ -95,9 +95,22 @@ defineSource({
   // when matching hooks exist; getChapters/getChapter must always be paired.
   // Optional cursor lists, independently declared per implemented method:
   // pagination:{search:'cursor',getList:'cursor',getFavoriteComics:'cursor'},
-  // Hooks then receive cursor:null|string, NOT page, return {items,nextCursor}.
-  // No fake totalPages. UI sequential next + cached previous, no direct jump.
-  // Bind cursor to query/filters/target/folder/domain; validate URL/path/params.
+  // Hooks receive cursor:null|string, NOT page, return {items,nextCursor}.
+  // Optional prevCursor:null|string enables server-side previous navigation.
+  // No fake totalPages or absolute page jump; never walk cursors to simulate it.
+  // Optional result {position,seek:{directions:[{id,label}],types:[...]}} declares
+  // generic positioning per result. Example types (all declare directions IDs):
+  // {kind:'timeOffset',units:['day','week','month','year'],directions:['older']},
+  // {kind:'date',directions:['older']},
+  // {kind:'identifier',label:'GID',format:'digits',directions:['older']}.
+  // A positioning call replaces cursor with seek:{anchor:position,kind,value,
+  // direction,unit?}; timeOffset uses a positive integer and unit, date uses
+  // YYYY-MM-DD, identifier uses a nonempty string. No page/cursor alongside seek.
+  // Return the same list shape, with an updated opaque position and capabilities.
+  // Source owns all website syntax/anchor/direction mapping, never the host UI.
+  // Positioning retains session caches; refresh fetches cursor:null (latest),
+  // updating the head without deleting other cached positions. No jump history UI.
+  // Bind position/cursor to query/filters/target/folder/domain/account; validate URL/path/params.
   // Never allow arbitrary URL/cross-domain credentials/write-endpoint cursors.
   // Optional network favorites. Omit favorites and both read hooks if unsupported.
   // Read one requested page in server order; never sort/filter pages locally.
