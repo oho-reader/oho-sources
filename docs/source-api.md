@@ -42,6 +42,7 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 | `getComments` | `{comicId,page}` | CommentPage | 否；只读 |
 | `getCommentReplies` | `{comicId,commentId,page}` | CommentPage | 否；只读回复，必须同时提供 getComments |
 | `resolveInput` | `{input}` | `{comicId}` 或 null | 否；输入建议询问已启用且声明此 hook 的源 |
+| `formatTagQuery` | `{namespace,name}` | 非空搜索字符串 | 否；仅限声明 ehtag 且实现 search 的源 |
 | `getCategories` | `{}` | CategoryGroup[] | 否；实现时必须有 getList |
 | `resolveCover` | `{url}` | ImageRequest | 否 |
 | `transformImage` | `{bytes,context}` | Uint8Array，最终编码图片 | 否 |
@@ -237,6 +238,7 @@ defineSource({ /* hooks */ }); // 恰好一次；普通脚本，不是 ES module
 - 搜索、分类和探索列表中，提供 rating 即启用五颗星，按 value/max×5 连续填充（可显示部分星），无 rating 时隐藏；不显示数值或评价人数。星级位于标签下方、footer 上方。详情和横向推荐不改变评分样式，收藏/历史/本地/稍后阅读/下载任务不显示星级。
 - Source 浏览列表使用 footer 及 badge；badge 为 `{text,tagGroup?}`，text 和非 null 的 tagGroup 都须为非空字符串。不提供 badge 时右下角隐藏，不自动显示源名。显示 badge 时仅从该列表标签区隐藏 group 等于 tagGroup 的标签，完整 tags、详情及搜索能力不变。应用不从语言等标签自动推导 badge。例如 EH 用语言作 badge，详情仍保留语言标签。
 - 收藏底部改为收藏日期与来源标识，历史/本地/稍后阅读只显示来源标识，下载任务为任务状态与来源标识；这些页面覆盖 source badge，不使用其标签去重规则。footer、badge 可省略/null，省略保留快照、null 清空；仅为展示信息，不提供点赞等动作。
+- 声明 `tagSystem:'ehtag'` 且实现 `search` 的源自动获得本地 EhTag 搜索建议，复用应用词典，支持英文前缀与中文译名匹配。选中只替换光标所在词，不提交搜索；保留前文、后文及排除前缀。默认插入 `namespace:name`，含空格的 name 使用双引号。站点语法不同可实现 `formatTagQuery({namespace,name})`，返回单个完整搜索词；例如 Hitomi 将 parody 映射为 series、空格改为下划线。词典与建议由应用管理，源不下载词典、不增加设置项。无词典时不显示标签建议，作品直达建议独立保留。
 - 兼容源声明 `tagSystem:'ehtag'`，每条兼容标签另附 `translation:{namespace:'female',name:'big breasts'}`。这是**原始英文数据身份**，与展示用 kind/group/name 独立；缺失身份或未命中时显示原文。不要将分类、上传者、页数随便归为 female，不要中文化 namespace/name。分类只有与词典 reclass 词条身份完全匹配时才能声明 translation。
 - 翻译只改变宿主展示，不改 tag 原文、searchQuery、分组身份或持久快照；searchQuery 仍由源提供站点 namespace+quoted tag 完整语法。namespace 一致且每项都有身份时，宿主才可翻译 group 行名。源不下载词典。
 - 宿主管理 EhTagTranslation/Database 离线纯文本译名。主要许可为 CC BY-NC-SA 3.0 中国大陆，部分词条另有来源许可；须保留数据库/贡献者署名、原许可链接与修改说明，不能声称数据库为 Oho 所有，不得将其用于未获许可的商业用途。来源：https://github.com/EhTagTranslation/Database ，许可：https://github.com/EhTagTranslation/Database/blob/master/LICENSE.md 。不包含释义图片或链接，不执行词典 HTML。
@@ -578,6 +580,7 @@ await oho.cookies.set(target, auth.cookies.filter(cookie => cookie.url === targe
 ```js
 const bytes = await oho.crypto.encode("abc"); // 默认 UTF-8 => Uint8Array
 const digest = await oho.crypto.md5(bytes);   // 16 个原始字节，非 hex 文本
+const sha = await oho.crypto.sha256(bytes);  // 32 个原始字节，非 HMAC
 const mac = await oho.crypto.hmacSha256({bytes, key: rawKey}); // 32 个原始字节；原始 Uint8Array key
 const hex = await oho.crypto.decode(digest, "hex"); // 小写 hex 字符串
 const raw = await oho.crypto.encode(hex, "hex");

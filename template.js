@@ -315,6 +315,11 @@ defineSource({
   // Only network/timeout/5xx transport errors reach it, at most 3 alternates.
   // No 4xx/business-error retry. Never replay account writes; check HTTP/API
   // errors and quota placeholders yourself. Do not cache expiring final URLs.
+  // tagSystem:'ehtag' + search enables local dictionary tag suggestions.
+  // Optional formatTagQuery({namespace,name}) returns one site-specific query
+  // token; default namespace:name quotes names containing spaces. The host owns
+  // matching, cursor replacement and exclusion prefixes, without extra settings.
+  // Example for Hitomi: return namespace+':'+name.replace(/ /g,'_').
   // Optional tagSystem:'ehtag', with each COMPATIBLE tag carrying
   // translation:{namespace:'female',name:'original english tag'}.
   // Do not translate that identity or guess namespace for uploader/page count.

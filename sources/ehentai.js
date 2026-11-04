@@ -160,7 +160,7 @@ async function parseComic(html,id,detail=false) {
   if(cover && !cover.startsWith('data:')) https(cover); else cover=undefined;
   const result={id,title:title||fallback,readingMode:'gallery',listSubtitleTagGroup:'artist',tags:await tags(html)};
   const languages=result.tags.filter(t=>t.group==='language' && !['translated','rewrite'].includes(t.name));
-  result.badge=languages.length?{text:languages.map(t=>t.name).join(' / '),tagGroup:'language'}:null;
+  result.badge=languages.length?{text:languages.map(t=>t.name.replace(/^[a-z]/,c=>c.toUpperCase())).join(' / '),tagGroup:'language'}:null;
   if(cover) result.coverUrl=cover;
   if(detail) {
     const subtitle=await text(html,'#gj');
@@ -494,6 +494,7 @@ defineSource({
   favorites:{folders:true,membership:'single',create:false},
   explore:[{id:'latest',title:'最新',target:{kind:'latest'}},{id:'popular',title:'热门',target:{kind:'popular'}},{id:'watched',title:'关注',target:{kind:'watched'}}],
   async resolveInput({input}) { const comicId=inputId(input); return comicId?{comicId}:null; },
+  async formatTagQuery({namespace,name}) { return quoted(namespace,name); },
   async search({query:keyword,filters:values={},cursor=null,seek=null}) {
     const {base}=await session(); const params=searchParams(keyword,values);
     return listing({base,path:'/',params,context:JSON.stringify(['search',base,params]),cursor,seek});
