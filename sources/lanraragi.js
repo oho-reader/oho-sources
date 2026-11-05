@@ -176,7 +176,10 @@ function toComic(item, config) {
     const raw = value.trim();
     if (!raw) continue;
     const colon = raw.indexOf(":");
-    const namespace = colon > 0 ? raw.slice(0, colon).trim().toLowerCase() : "genre";
+    let namespace = colon > 0 ? raw.slice(0, colon).trim().toLowerCase() : "genre";
+    // LANraragi may store EhTag's translated namespaces instead of English ones.
+    if (namespace === "艺术家" || namespace === "藝術家") namespace = "artist";
+    else if (namespace === "团队" || namespace === "團隊") namespace = "group";
     const name = colon > 0 ? raw.slice(colon + 1).trim() : raw;
     if (!name || namespace === "date_added" || namespace === "source" || raw.includes("://"))
       continue;
