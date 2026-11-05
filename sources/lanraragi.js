@@ -176,8 +176,9 @@ function toComic(item, config) {
     const raw = value.trim();
     if (!raw) continue;
     const colon = raw.indexOf(":");
-    let namespace = colon > 0 ? raw.slice(0, colon).trim().toLowerCase() : "genre";
-    // LANraragi may store EhTag's translated namespaces instead of English ones.
+    const group = colon > 0 ? raw.slice(0, colon).trim().toLowerCase() : null;
+    let namespace = group || "genre";
+    // Normalize semantics without replacing the server's display group.
     if (namespace === "艺术家" || namespace === "藝術家") namespace = "artist";
     else if (namespace === "团队" || namespace === "團隊") namespace = "group";
     const name = colon > 0 ? raw.slice(colon + 1).trim() : raw;
@@ -185,7 +186,7 @@ function toComic(item, config) {
       continue;
     tags.push({
       kind: namespace === "artist" ? "author" : namespace,
-      ...(colon > 0 ? { group: namespace } : {}),
+      ...(group ? { group } : {}),
       name,
       // Quotes enable exact matching; a $ inside them would become literal.
       searchQuery: '"' + raw + '"',
@@ -218,7 +219,7 @@ function toComic(item, config) {
       item.arcid +
       "/thumbnail",
     tags,
-    listSubtitleTagGroups: ["artist", "group"],
+    listSubtitleTagGroups: ["artist", "艺术家", "藝術家", "group", "团队", "團隊"],
     description: description || null,
     footer: listInfo.join(" | ") || null,
     ...(added && Number.isFinite(added.getTime()) ? { addedAt: added.toISOString() } : {}),
