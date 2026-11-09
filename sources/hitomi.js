@@ -587,7 +587,7 @@ function detailSummary(data) {
     coverUrl: data.files.length ? thumbnail(data.files[0].hash, true) : null,
     listSubtitleTagGroups: ["artists", "groups"],
     tags,
-    description: [data.type, dateText(data.date)].filter(Boolean).join("\n"),
+    description: null,
     ...(data.language
       ? {
           badge: {
@@ -607,27 +607,24 @@ async function summary(gid) {
     response = await request("galleryblock/" + id + ".html");
   if (response.status === 404) return detailSummary(await gallery(id));
   const html = response.body;
-  const [titles, images, artists, rows, labels, dates] = await Promise.all([
+  const [titles, images, artists, rows, labels] = await Promise.all([
     select(html, "h1.lillie > a"),
     select(html, "img"),
     select(html, ".artist-list li a"),
     select(html, ".dj-desc tr"),
     select(html, ".relatedtags li a"),
-    select(html, ".date"),
   ]);
   const title = titles[0];
   if (!title || !new RegExp("-" + id + "\\.html$").test(title.attributes.href || ""))
     fail("列表漫画身份不匹配");
   const tags = artists.map((a) => tag("artist", a.text.trim()));
-  let type = "",
-    language = "";
+  let language = "";
   for (const row of rows) {
     const cells = await select(row.html, "td, th");
     if (cells.length < 2) continue;
     const key = cells[0].text.trim().toLowerCase().replace(/:$/, "");
     if (key === "series")
       for (const a of await select(cells[1].html, "a")) tags.push(tag("series", a.text.trim()));
-    if (key === "type") type = cells[1].text.trim();
     if (key === "language") {
       const a = (await select(cells[1].html, "a"))[0];
       language = /\/index-([\w]+)\.html/.exec(a?.attributes.href || "")?.[1] || "";
@@ -658,7 +655,7 @@ async function summary(gid) {
     coverUrl: hash ? thumbnail(hash, true) : null,
     listSubtitleTagGroups: ["artists", "groups"],
     tags,
-    description: [type, dateText(dates[0]?.text.trim())].filter(Boolean).join("\n"),
+    description: null,
     ...(language
       ? {
           badge: { text: language.replace(/^[a-z]/, (c) => c.toUpperCase()), tagGroup: "language" },
