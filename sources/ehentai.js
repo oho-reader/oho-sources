@@ -396,10 +396,9 @@ async function parseComic(html, id, detail = false) {
     const uploader = await text(html, "#gdn a");
     if (uploader)
       result.tags.push({
-        kind: "author",
+        kind: "metadata",
         group: "上传者",
         name: uploader,
-        searchQuery: quoted("uploader", uploader),
       });
     const groups = { posted: "时间", length: "页数", favorited: "收藏" };
     for (const row of await select(html, "#gdd tr")) {

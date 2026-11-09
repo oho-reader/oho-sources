@@ -21,7 +21,7 @@
 
 /**
  * @typedef {Object} Tag
- * @property {string} kind Semantic kind, e.g. author/genre/category/metadata.
+ * @property {string} kind Semantic kind, e.g. author/genre/category/metadata. Use metadata for page/chapter counts, dates, uploaders, statistics, and file information.
  * @property {string} name Raw display text; nonempty.
  * @property {string} [group] Display group; order follows first appearance, independent of kind.
  * @property {string} [searchQuery] Complete website query; requires search. Exclusive with listTarget.
@@ -42,7 +42,7 @@
  * @property {{value: number, max: number, count?: number} | null} [rating] 0 <= value <= max, max > 0; count is a nonnegative integer.
  * @property {ReadingMode | null} [readingMode] Override requires matching hooks.
  * @property {string | null} [coverUrl] HTTP(S) URL.
- * @property {Tag[] | null} [tags] Metadata is detail-only; all group/tag ordering is preserved.
+ * @property {Tag[] | null} [tags] Metadata is detail-only; all group/tag ordering is preserved. Cached details also supply history/library list tags, so classify metadata even when source lists have no tags.
  * @property {string | null} [description]
  * @property {string | null} [status] Website status text.
  * @property {Comic[] | null} [related] Same-source recommendations.

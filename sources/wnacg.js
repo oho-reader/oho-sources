@@ -543,7 +543,7 @@ defineSource({
     const labels = await wnSelect(html, "div.asTBcell.uwconn > label");
     const tags = [];
     for (const [index, group, kind] of [
-      [1, series ? "章節" : "頁數", "tag"],
+      [1, series ? "章節" : "頁數", "metadata"],
       [0, "分類", "category"],
     ]) {
       const name = labels[index]?.text.split(/[：:]/).slice(1).join("：").trim();
