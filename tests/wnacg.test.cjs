@@ -3,15 +3,34 @@ const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
 
-function loadSource(series) {
+function loadSource(series, thumbnails = null) {
   let source;
   runInNewContext(readFileSync(`${__dirname}/../sources/wnacg.js`, "utf8"), {
     defineSource(value) { source = value; },
     oho: {
+      Error: class extends Error {
+        constructor(code, message) { super(message); this.code = code; }
+      },
       settings: { async get(key) { return key === "domain0" ? "https://wnacg.com" : null; } },
-      http: { async request() { return { status: 200, body: "fixture" }; } },
+      http: { async request({ url }) {
+        const page = /photos-index-page-(\d+)/.exec(url)?.[1] || "1";
+        return { status: 200, body: `fixture-${page}` };
+      } },
       html: {
         async select(html, selector) {
+          if (thumbnails) {
+            const page = Number(html.replace("fixture-", ""));
+            if (selector === "li.gallary_item") {
+              return (thumbnails[page - 1] || []).map((label) => ({ html: `thumb:${label}` }));
+            }
+            if (selector === "div.pic_box.tb > a > img") {
+              return [{ attributes: { src: `//images.example/${html}.jpg`, alt: html } }];
+            }
+            if (selector === "span.name") return [{ text: html.replace("thumb:", "") }];
+            if (selector === "div.f_left.paginator a, div.f_left.paginator .thispage") {
+              return [{ text: String(thumbnails.length), attributes: {} }];
+            }
+          }
           const nodes = {
             "div.userwrap > h2": [{ text: "Test comic" }],
             "#sr_pub": series ? [{ text: "Series" }] : [],
@@ -29,6 +48,26 @@ function loadSource(series) {
   });
   return source;
 }
+
+test("WNACG thumbnails follow reading order, not zero-based or arbitrary filenames", async () => {
+  for (const labels of [["00", "01", "02"], ["1", "2", "3"], ["cover", "scan-9", "scan-20"]]) {
+    const source = loadSource(false, [labels.slice(0, 2), labels.slice(2)]);
+    const first = await source.getThumbnails({ comicId: "46735" });
+    assert.deepEqual(Array.from(first.items, (item) => item.pageIndex), [0, 1]);
+    assert.deepEqual(Array.from(first.items, (item) => item.id), ["1", "2"]);
+    assert.ok(first.nextCursor);
+    const second = await source.getThumbnails({ comicId: "46735", cursor: first.nextCursor });
+    assert.deepEqual(Array.from(second.items, (item) => item.pageIndex), [2]);
+    assert.equal(second.items[0].id, "3");
+    assert.equal(second.nextCursor, null);
+  }
+});
+
+test("WNACG can return an empty thumbnail list", async () => {
+  const result = await loadSource(false, [[]]).getThumbnails({ comicId: "46735" });
+  assert.equal(result.items.length, 0);
+  assert.equal(result.nextCursor, null);
+});
 
 for (const series of [false, true]) {
   test(`WNACG ${series ? "chapter" : "page"} counts stay out of cached list tags`, async () => {

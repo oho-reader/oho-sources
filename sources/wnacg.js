@@ -627,15 +627,12 @@ defineSource({
     for (const node of await wnSelect(html, "li.gallary_item")) {
       const img = await wnFirst(node.html, "div.pic_box.tb > a > img");
       if (!img) continue;
-      const label = await wnText(node.html, "span.name");
-      const number = /^\d+$/.test(label)
-        ? Number(label)
-        : Number(/_(\d+)$/.exec(img.attributes.alt || "")?.[1]);
-      if (!Number.isSafeInteger(number) || number < 1)
-        throw wnError("invalidData", "缩略图页码缺失");
+      // Ascending list order matches the gallery, unlike arbitrary filenames
+      // such as 00 (cover), nonnumeric names, or numbering that starts at 1.
+      const pageIndex = offset + items.length;
       items.push({
-        id: String(number),
-        pageIndex: number - 1,
+        id: String(pageIndex + 1),
+        pageIndex,
         image: { url: wnMedia(img.attributes.src, base) },
       });
     }
