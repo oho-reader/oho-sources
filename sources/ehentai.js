@@ -1012,7 +1012,7 @@ async function login(web, values = {}) {
       }
       if (
         !["e-hentai.org", "forums.e-hentai.org", "exhentai.org"].includes(u.host) ||
-        !cookieNames.includes(c.name)
+        !(cookieNames.includes(c.name) || /^(?:__)?cf_/.test(c.name))
       )
         continue;
       if (c.domain && c.domain.replace(/^\./, "").toLowerCase() !== u.host) {
@@ -1023,9 +1023,11 @@ async function login(web, values = {}) {
       (candidate[origin] ||= []).push({
         name: c.name,
         value: cookieValue(c.value),
-        path: "/",
-        secure: true,
-        httpOnly: true,
+        // Keep verification cookies on the collecting host, never share them
+        // with EH/EX like the account credentials below.
+        path: c.path || "/",
+        secure: c.secure ?? true,
+        httpOnly: c.httpOnly ?? true,
       });
     }
     // Explicit host-only auth sharing to EH/EX is NOT inferred from a cookie
