@@ -212,7 +212,18 @@ function inspectError(message) {
     fail("permissionDenied", "账号无访问权限");
 }
 function inspectPlaceholder(url) {
-  const path = https(url).path.split(/[?#]/)[0];
+  // H@H body images can use HTTP and explicit ports. Keep gallery/API
+  // requests on the stricter HTTPS validator; never rewrite signed image URLs.
+  if (typeof url !== "string" || /[\s\\\u0000-\u001f\u007f]/.test(url))
+    fail("invalidData", "不安全的图片 URL");
+  const m = /^https?:\/\/([a-z0-9.-]+)(?::([0-9]{1,5}))?(\/[^#]*)?$/i.exec(url);
+  if (
+    !m ||
+    !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(m[1]) ||
+    (m[2] !== undefined && (Number(m[2]) < 1 || Number(m[2]) > 65535))
+  )
+    fail("invalidData", "仅允许无账号信息的 HTTP(S) 图片 URL");
+  const path = (m[3] || "/").split("?")[0];
   if (/\/sadpanda\.(?:gif|png|jpg)$/i.test(path)) fail("permissionDenied", "账号无访问权限");
   if (/\/509\.(?:gif|png|jpg)$/i.test(path)) fail("quotaExceeded", "站点返回额度占位图");
 }
