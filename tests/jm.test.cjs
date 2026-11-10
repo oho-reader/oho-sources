@@ -1,0 +1,131 @@
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const { readFileSync } = require("node:fs");
+const { test } = require("node:test");
+const { runInNewContext } = require("node:vm");
+
+function loadSource(respond) {
+  let source;
+  const storage = new Map();
+  runInNewContext(readFileSync(`${__dirname}/../sources/jm.js`, "utf8"), {
+    defineSource(value) { source = value; },
+    oho: {
+      Error: class extends Error {
+        constructor(code, message) { super(message); this.code = code; }
+      },
+      settings: { async get() { return undefined; } },
+      storage: {
+        async get(key) { return storage.get(key); },
+        async set(key, value) { storage.set(key, value); },
+      },
+      crypto: {
+        async encode(text, encoding = "utf8") { return Buffer.from(text, encoding); },
+        async decode(bytes, encoding = "utf8") { return Buffer.from(bytes).toString(encoding); },
+        async md5(bytes) { return crypto.createHash("md5").update(bytes).digest(); },
+        async aesEcbDecrypt({ bytes, key }) {
+          const decipher = crypto.createDecipheriv("aes-256-ecb", key, null);
+          return Buffer.concat([decipher.update(bytes), decipher.final()]);
+        },
+      },
+      http: {
+        async request({ url, headers }) {
+          const time = headers.tokenparam.split(",")[0];
+          const data = respond(new URL(url));
+          const key = crypto.createHash("md5").update(time + "185Hcomic3PAPP7R").digest("hex");
+          const cipher = crypto.createCipheriv("aes-256-ecb", Buffer.from(key), null);
+          const encrypted = Buffer.concat([cipher.update(JSON.stringify(data)), cipher.final()]);
+          return { status: 200, body: JSON.stringify({ code: 200, data: encrypted.toString("base64") }) };
+        },
+      },
+    },
+  });
+  return source;
+}
+
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test("home preserves each section's navigation type", async () => {
+  const source = loadSource((url) => {
+    assert.equal(url.pathname + url.search, "/promote?page=0");
+    return [
+      { id: "29", title: "Recommendations", type: "promote", slug: "", content: [] },
+      { id: 999, title: "Korean comics", type: "category_id", slug: "hanman", content: [] },
+      { id: 1000, title: "Other comics", type: "category_id", slug: "another", content: [] },
+      { id: 998, title: "Translations", type: "not_in_category_id", slug: "禁漫漢化組", content: [] },
+      { id: 1001, type: "library", content: [] },
+      { id: 1002, type: "novels", content: [] },
+    ];
+  });
+  const home = await source.getHome();
+  assert.deepEqual(plain(home.sections.map((section) => section.more)), [
+    { kind: "promote", id: "29", title: "Recommendations" },
+    { kind: "category", id: "hanman", title: "Korean comics" },
+    { kind: "category", id: "another", title: "Other comics" },
+    { kind: "search", query: "禁漫漢化組", title: "Translations" },
+  ]);
+});
+
+test("promoted lists use zero-based API pages and 27-item totals without sort filters", async () => {
+  const source = loadSource((url) => {
+    assert.equal(url.pathname, "/promote_list");
+    assert.equal(url.searchParams.get("id"), "30");
+    assert.equal(url.searchParams.has("o"), false);
+    const page = url.searchParams.get("page");
+    if (page === "0") return { total: "220", list: [{ id: "1485993", name: "First recommendation" }] };
+    if (page === "8") return { total: "220", list: [{ id: "612847", name: "Last recommendations" }] };
+    throw new Error(`Unexpected page: ${page}`);
+  });
+  const target = { kind: "promote", id: "30" };
+  assert.deepEqual(plain(await source.getListFilters({ target })), []);
+  const first = await source.getList({ target, page: 1 });
+  assert.equal(first.items[0].id, "1485993");
+  assert.equal(first.items[0].title, "First recommendation");
+  assert.equal(first.totalPages, 9);
+  const last = await source.getList({ target, page: 9 });
+  assert.equal(last.items[0].id, "612847");
+  assert.equal(last.totalPages, 9);
+});
+
+for (const slug of ["hanman", "another"]) {
+  test(`home category ${slug} keeps its slug and selected sort`, async () => {
+    const source = loadSource((url) => {
+      if (url.pathname === "/promote")
+        return [{ id: 999, title: "Category", type: "category_id", slug, content: [] }];
+      assert.equal(url.pathname + url.search, `/categories/filter?o=mv&c=${slug}&page=2`);
+      return { total: 81, content: [{ id: "123", name: "Category comic" }] };
+    });
+    const { sections } = await source.getHome();
+    const result = await source.getList({ target: sections[0].more, page: 2, filters: { sort: "mv" } });
+    assert.equal(result.items[0].title, "Category comic");
+    assert.equal(result.totalPages, 2);
+  });
+}
+
+test("home translation sections search by slug rather than synthetic section ID", async () => {
+  const source = loadSource((url) => {
+    if (url.pathname === "/promote")
+      return [{ id: 998, title: "Translations", type: "not_in_category_id", slug: "禁漫漢化組", content: [] }];
+    assert.equal(url.pathname, "/search");
+    assert.equal(url.searchParams.get("search_query"), "禁漫漢化組");
+    assert.equal(url.searchParams.get("o"), "mv");
+    const page = url.searchParams.get("page");
+    assert.ok(page === null || page === "2");
+    return { total: 81, content: [{ id: page === null ? "123" : "456", name: "Translation" }] };
+  });
+  const { sections } = await source.getHome();
+  const target = sections[0].more;
+  const first = await source.getList({ target, page: 1, filters: { sort: "mv" } });
+  const second = await source.getList({ target, page: 2, filters: { sort: "mv" } });
+  const search = await source.search({ query: "禁漫漢化組", page: 1, filters: { sort: "mv" } });
+  assert.deepEqual(plain(first), plain(search));
+  assert.equal(first.items[0].id, "123");
+  assert.equal(second.items[0].id, "456");
+  assert.equal(second.totalPages, 2);
+});
+
+test("unknown home section types do not fabricate category navigation", async () => {
+  const source = loadSource(() => [{ id: 123, title: "Unknown", type: "unknown", content: [] }]);
+  const { sections } = await source.getHome();
+  assert.equal(sections.length, 1);
+  assert.equal(sections[0].more, null);
+});

@@ -470,6 +470,14 @@ function jmComic(data, host) {
     ],
   };
 }
+function jmHomeTarget(data) {
+  const title = String(data.title || "推荐");
+  if (data.type === "promote") return { kind: "promote", id: String(data.id), title };
+  if (data.type === "category_id") return { kind: "category", id: String(data.slug), title };
+  if (data.type === "not_in_category_id")
+    return { kind: "search", query: String(data.slug), title };
+  return null;
+}
 function jmSort(filters, fallback = "mr") {
   const sort = (filters && filters.sort) || fallback;
   if (!JM_SORTS.some((item) => item.value === sort)) throw jmError("invalidData", "无效的 JM 排序");
@@ -705,11 +713,7 @@ defineSource({
           id: String(e.id == null ? index : e.id) + ":" + index,
           title: String(e.title || "推荐"),
           comics: jmArray(e.content).map((item) => jmComic(item, host)),
-          more: {
-            kind: "category",
-            id: String(e.type === "category_id" ? e.slug : e.id),
-            title: String(e.title || "推荐"),
-          },
+          more: jmHomeTarget(e),
         })),
     };
   },
@@ -805,6 +809,7 @@ defineSource({
     ];
   },
   async getListFilters({ target }) {
+    if (target && target.kind === "promote") return [];
     if (target && target.kind === "weekly") {
       const data = jmObject(await jmApi("/week"));
       const options = jmArray(data.categories).map((e) => ({
@@ -857,6 +862,15 @@ defineSource({
     jmObject(target);
     if (target.kind === "search") return this.search({ query: target.query, page, filters });
     const host = await jmImageHost();
+    if (target.kind === "promote") {
+      const data = jmObject(
+        await jmApi("/promote_list?id=" + jmId(target.id) + "&page=" + (page - 1)),
+      );
+      return {
+        items: jmArray(data.list).map((e) => jmComic(e, host)),
+        totalPages: jmTotal(data.total, 27),
+      };
+    }
     if (target.kind === "weekly") {
       if (!filters.period || !["manga", "hanman", "another"].includes(filters.type))
         throw jmError("invalidData", "请选择每周必看的期数和类型");
