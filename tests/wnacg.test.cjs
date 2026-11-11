@@ -12,6 +12,7 @@ function loadSource(series, thumbnails = null, host = {}) {
         constructor(code, message) { super(message); this.code = code; }
       },
       settings: { async get(key) { return key === "domain0" ? "https://wnacg.com" : null; } },
+      storage: { async get() { return null; } },
       http: { async request({ url }) {
         const page = /photos-index-page-(\d+)/.exec(url)?.[1] || "1";
         return { status: 200, body: `fixture-${page}` };

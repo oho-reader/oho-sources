@@ -11,6 +11,7 @@
 // Site configuration
 /** @type {Setting[]} */
 const WN_SETTINGS = [
+  { key: "publishPage", type: "textfield", label: "发布页地址", default: "https://wnacg01.link/", address: { allowPath: true } },
   { key: "refreshDomains", type: "button", label: "刷新域名列表", actionLabel: "刷新" },
   { key: "refreshDomainsOnStart", type: "switch", label: "启动时刷新域名列表", default: true },
   {
@@ -27,15 +28,12 @@ const WN_SETTINGS = [
     default: "wnacg.com",
     address: { allowPath: false },
   },
-  { key: "username", type: "textfield", label: "用户名" },
-  { key: "password", type: "textfield", label: "密码", secret: true },
   {
     key: "login",
     type: "button",
-    label: "登录",
+    label: "网页登录（支持滑块验证）",
     role: "login",
     loggedIn: false,
-    form: ["username", "password"],
   },
   { key: "logout", type: "button", label: "注销", role: "logout" },
 ];
@@ -51,6 +49,8 @@ const WN_GROUPS = [
   ["韓漫", ["韓漫", "漢化", "生肉"], [19, 20, 21]],
 ];
 const WN_CARDS = "div.grid div.gallary_wrap > ul.cc > li";
+// Source HTML parsers target the desktop layout, independently of the login WebView.
+const WN_DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 // Domain discovery and short-lived reading cache
 let wnBoot = null;
 let wnRefreshing = null;
@@ -110,31 +110,42 @@ function wnRefreshDomains() {
   return wnRefreshing;
 }
 async function wnFetchDomains() {
-  let domains = await wnDomains();
-  try {
-    const res = await oho.http.request({ url: "https://wn01.link/", timeoutMs: 4000 });
-    if (res.status !== 200 || typeof res.body !== "string") return false;
-    const next = [];
-    for (const link of await wnSelect(res.body, "a[href]")) {
-      const match = /^https?:\/\/([a-z0-9.-]+(?::\d+)?)(?:[/?#]|$)/i.exec(
-        link.attributes.href || "",
-      );
-      if (!match) continue;
-      const host = match[1].toLowerCase();
-      if (!host.includes(".") || /wn01\.link|google\.cn|cdn-cgi/.test(host)) continue;
-      const origin = "https://" + host;
-      if (!next.includes(origin)) next.push(origin);
+  const configured = await oho.settings.get("publishPage");
+  const saved = await oho.storage.get("publishPages");
+  const urls = [...new Set([configured, ...(Array.isArray(saved) ? saved : [])])]
+    .filter((url) => typeof url === "string" && wnOrigin(url)).slice(0, 4);
+  for (const url of urls) {
+    try {
+      const res = await oho.http.request({ url, timeoutMs: 4000 });
+      if (res.status !== 200 || typeof res.body !== "string") continue;
+      const domains = [];
+      const publishers = [];
+      for (const row of await wnSelect(res.body, ".content-top > ul > li")) {
+        const mirror = /紳士漫畫最新地址/.test(row.text);
+        const publisher = /發[佈布]頁地址/.test(row.text);
+        if (!mirror && !publisher) continue;
+        for (const link of await wnSelect(row.html, "a[href]")) {
+          const href = link.attributes.href || "";
+          const origin = wnOrigin(href);
+          if (!origin) continue;
+          if (mirror) {
+            const address = origin.replace(/^http:/, "https:");
+            if (!domains.includes(address)) domains.push(address);
+          } else if (!publishers.includes(href)) {
+            publishers.push(href);
+          }
+        }
+      }
+      if (!domains.length) continue;
+      const finalUrl = wnOrigin(res.url) ? res.url : url;
+      await oho.storage.set("publishPages", [...new Set([...publishers, finalUrl])]);
+      await oho.storage.set("domains", domains);
+      return true;
+    } catch (_) {
+      // Try the publishing addresses announced by the last successful page.
     }
-    if (!next.length) return false;
-    // Values are addresses rather than list indices: reordering cannot switch servers.
-    const selected = await oho.settings.get("domainSelection");
-    if (domains.includes(selected) && !next.includes(selected)) next.push(selected);
-    domains = next;
-    await oho.storage.set("domains", domains);
-    return true;
-  } catch (_) {
-    return false;
-  } // Discovery failure never destroys the saved list.
+  }
+  return false; // Discovery failure never destroys the saved list.
 }
 async function wnBase(start = true) {
   if (start && !wnBoot) {
@@ -153,25 +164,42 @@ async function wnBase(start = true) {
     throw wnError("invalidData", "所选域名不可用，请先刷新域名列表");
   return selected;
 }
-async function wnRequest(base, path, body, timeoutMs = 10000) {
+async function wnRequest(base, path, body, timeoutMs = 10000, userAgent) {
+  if (userAgent === undefined) {
+    const account = await oho.storage.get("account");
+    if (account) {
+      const origin = account.origin || account.base;
+      if (account.base === base) {
+        base = origin;
+      } else if (wnOrigin(base) !== wnOrigin(origin)) {
+        // Explicit mirror reuse: re-scope the current login cookies to the selected host.
+        // Whether the server accepts them is determined by the real request, not a base guard.
+        const cookies = await oho.cookies.get(origin + "/");
+        await oho.cookies.set(base + "/", cookies.map(({ domain, ...cookie }) => cookie));
+      }
+    }
+    userAgent = WN_DESKTOP_UA;
+  }
+  const headers = userAgent ? { "User-Agent": userAgent } : {};
+  if (body !== undefined) headers["Content-Type"] = "application/x-www-form-urlencoded";
   const res = await oho.http.request({
     url: base + path,
     timeoutMs,
-    ...(body !== undefined
-      ? { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body }
-      : {}),
+    headers,
+    ...(body !== undefined ? { method: "POST", body } : {}),
   });
   if (res.status === 401 || res.status === 403)
     throw wnError("loginRequired", "请登录紳士漫畫或检查站点访问权限");
   if (res.status === 404) throw wnError("notFound", "内容不存在");
   if (res.status !== 200 || typeof res.body !== "string")
     throw wnError("requestFailed", "紳士漫畫请求失败（HTTP " + res.status + "）");
-  if (/id=["']login_form["']/.test(res.body)) throw wnError("loginRequired", "请先登录紳士漫畫");
+  if (/id=["']login_form["']/.test(res.body) || /您沒有權限，需要登錄/.test(res.body))
+    throw wnError("loginRequired", "请先登录紳士漫畫");
   return res.body;
 }
 async function wnAuthBase() {
   const base = await wnBase();
-  if ((await oho.storage.get("account"))?.base !== base)
+  if (!(await oho.storage.get("account")))
     throw wnError("loginRequired", "请先登录紳士漫畫");
   return base;
 }
@@ -305,8 +333,8 @@ async function wnReading(base, id) {
   return { title, pages };
 }
 // Favorite folders and confirmed membership writes
-async function wnFolders(base) {
-  const html = await wnRequest(base, "/users-addfav-id-210814.html");
+async function wnFolders(base, userAgent) {
+  const html = await wnRequest(base, "/users-addfav-id-210814.html", undefined, 10000, userAgent);
   const folders = [];
   for (const option of await wnSelect(html, "option")) {
     const id = option.attributes.value;
@@ -416,6 +444,83 @@ async function wnFindFavorites(base, folderId, comicIds) {
   return found;
 }
 
+function wnOrigin(url) {
+  const match = /^(https?):\/\/([a-z0-9.-]+)(:\d+)?(?:[/?#]|$)/i.exec(String(url || ""));
+  if (!match) return null;
+  const scheme = match[1].toLowerCase();
+  const port = match[3] || "";
+  return scheme + "://" + match[2].toLowerCase() +
+    ((scheme === "https" && port === ":443") || (scheme === "http" && port === ":80") ? "" : port);
+}
+
+async function wnVerifyLogin(base, userAgent) {
+  // Account access, not the markup of one album's add-to-favorites dialog, proves login.
+  const html = await wnRequest(base, "/users-index.html", undefined, 10000, userAgent);
+  for (const node of await wnSelect(html, "a[href]")) {
+    const href = String(node.attributes.href || "").replace(/&amp;/g, "&");
+    const path = href.replace(/^https?:\/\/[^/]+/i, "");
+    if (/^\/(?:users-logout(?:-[a-z0-9_-]+)?\.html|(?:index\.php)?\?ctl=users&act=logout)(?:[?#&]|$)/i.test(path))
+      return;
+  }
+  // Mobile templates use the account avatar link instead of the desktop account menu.
+  if (await wnFirst(html, 'a.icon.head[href="/users-index.html"]')) return;
+  throw wnError("loginRequired", "网页登录凭证未能通过验证，请确认已完成登录后再点击完成");
+}
+
+// Keep browser credentials host-only and verify them before replacing account state.
+async function wnLogin() {
+  const base = await wnBase();
+  const auth = await oho.webview.open({
+    url: base + "/users-login.html",
+    title: "紳士漫畫：登录并完成滑块验证后，点击完成",
+  });
+  const origin = wnOrigin(auth.url);
+  if (!origin) throw wnError("invalidData", "无法读取登录完成后的网页地址");
+  const host = origin.replace(/^https?:\/\//, "").replace(/:\d+$/, "");
+  const cookies = [];
+  const seen = new Set();
+  for (const cookie of auth.cookies || []) {
+    if (wnOrigin(cookie.url) !== origin) continue;
+    const domain = String(cookie.domain || host).replace(/^\./, "").toLowerCase();
+    if (domain !== host && !(domain.includes(".") && host.endsWith("." + domain))) continue;
+    if (!cookie.name || typeof cookie.value !== "string") continue;
+    const key = cookie.name + "\n" + (cookie.path || "/");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cookies.push({
+      name: cookie.name,
+      value: cookie.value,
+      path: cookie.path || "/",
+      secure: cookie.secure ?? origin.startsWith("https:"),
+      httpOnly: cookie.httpOnly ?? true,
+      ...(cookie.expires ? { expires: cookie.expires } : {}),
+    });
+  }
+  if (!cookies.length)
+    throw wnError("loginRequired", "未找到登录凭证，请完成网站登录后再点击完成");
+  const account = await oho.storage.get("account");
+  const previous = new Map();
+  // clear() affects the entire source jar, so preserve all configured hosts for rollback.
+  for (const url of new Set([origin, base, account?.origin, account?.base, await wnBase(false), ...(await wnDomains())])) {
+    if (url) previous.set(url, await oho.cookies.get(url + "/"));
+  }
+  const userAgent = WN_DESKTOP_UA;
+  try {
+    await oho.cookies.clear();
+    await oho.cookies.set(origin + "/", cookies);
+    await wnVerifyLogin(origin, userAgent);
+    await oho.storage.set("account", { base, origin, userAgent });
+    wnImageCache.clear();
+    return { message: "登录成功" };
+  } catch (error) {
+    await oho.cookies.clear();
+    for (const [url, saved] of previous) await oho.cookies.set(url + "/", saved);
+    if (account) await oho.storage.set("account", account);
+    else await oho.storage.remove("account");
+    throw error;
+  }
+}
+
 // Source hooks
 defineSource({
   settings: WN_SETTINGS,
@@ -424,7 +529,6 @@ defineSource({
   favorites: { folders: true, create: true },
   async getSettings() {
     const domains = await wnDomains();
-    const base = await wnBase(false);
     const account = await oho.storage.get("account");
     return WN_SETTINGS.map((setting) =>
       setting.key === "domainSelection"
@@ -436,11 +540,11 @@ defineSource({
             ],
           }
         : setting.key === "login"
-          ? { ...setting, loggedIn: account?.base === base }
+          ? { ...setting, loggedIn: !!account }
           : setting,
     );
   },
-  async onAction({ key, values = {} }) {
+  async onAction({ key }) {
     if (key === "refreshDomains") {
       const refreshed = await wnRefreshDomains();
       wnBoot = Promise.resolve();
@@ -453,27 +557,7 @@ defineSource({
       return null;
     }
     if (key !== "login") throw wnError("unsupported", "未知操作");
-    if (!String(values.username || "").trim() || !values.password)
-      throw wnError("loginRequired", "请输入用户名和密码");
-    const base = await wnBase();
-    const text = await wnRequest(
-      base,
-      "/users-check_login.html",
-      "login_name=" +
-        encodeURIComponent(values.username) +
-        "&login_pass=" +
-        encodeURIComponent(values.password),
-    );
-    let data;
-    try {
-      data = JSON.parse(text);
-    } catch (_) {
-      throw wnError("loginRequired", "登录失败");
-    }
-    if (typeof data.html !== "string" || !data.html.includes("登錄成功"))
-      throw wnError("loginRequired", "登录失败");
-    await oho.storage.set("account", { base });
-    return null;
+    return wnLogin();
   },
   async onSettingChanged() {
     wnImageCache.clear();
