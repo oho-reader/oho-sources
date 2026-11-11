@@ -3,7 +3,7 @@ const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
 
-function loadSource(series, thumbnails = null) {
+function loadSource(series, thumbnails = null, host = {}) {
   let source;
   runInNewContext(readFileSync(`${__dirname}/../sources/wnacg.js`, "utf8"), {
     defineSource(value) { source = value; },
@@ -44,10 +44,83 @@ function loadSource(series, thumbnails = null) {
           return nodes[selector] || [];
         },
       },
+      ...host,
     },
   });
   return source;
 }
+
+function favoriteSource(respond) {
+  const requests = [];
+  const source = loadSource(false, null, {
+    storage: { async get(key) {
+      return key === "account" ? { base: "https://wnacg.com" } : null;
+    } },
+    http: { async request(request) {
+      requests.push(request);
+      return respond(request);
+    } },
+  });
+  return { source, requests };
+}
+
+test("WNACG additions make exactly one POST per comic with no bookshelf scans", async () => {
+  const { source, requests } = favoriteSource(() => ({
+    status: 200, body: JSON.stringify({ ret: true, html: "Saved" }),
+  }));
+  assert.equal(await source.addFavorite({ folderId: "7", comicIds: ["12", "34", "12"] }), null);
+  assert.deepEqual(requests.map(({ url, method, body }) => ({ url, method, body })), [
+    { url: "https://wnacg.com/users-save_fav-id-12.html", method: "POST", body: "favc_id=7" },
+    { url: "https://wnacg.com/users-save_fav-id-34.html", method: "POST", body: "favc_id=7" },
+  ]);
+});
+
+test("WNACG validates the entire add batch before writing", async () => {
+  const { source, requests } = favoriteSource(() => { throw new Error("Unexpected request"); });
+  await assert.rejects(source.addFavorite({ folderId: "7", comicIds: ["12", "bad-id"] }), { code: "invalidData" });
+  assert.equal(requests.length, 0);
+});
+
+test("WNACG additions reject explicit business failures without retries or scans", async () => {
+  for (const body of [
+    { ret: false, html: "Internal server error" },
+    { success: 0 },
+    { status: false },
+    { ret: true, error: "Internal server error" },
+  ]) {
+    const { source, requests } = favoriteSource(() => ({ status: 200, body: JSON.stringify(body) }));
+    await assert.rejects(source.addFavorite({ folderId: "7", comicIds: ["12"] }), (error) => {
+      assert.equal(error.code, "requestFailed");
+      assert.ok(!error.message.includes("Internal server error"));
+      return true;
+    });
+    assert.equal(requests.length, 1);
+  }
+});
+
+test("WNACG ambiguous successful HTTP responses remain unknown without verification scans", async () => {
+  for (const body of ["", "<html>Saved?</html>", "{}", "null", "[]", '{"ret":"true"}']) {
+    const { source, requests } = favoriteSource(() => ({ status: 200, body }));
+    await assert.rejects(source.addFavorite({ folderId: "7", comicIds: ["12"] }), { code: "outcomeUnknown" });
+    assert.equal(requests.length, 1);
+  }
+});
+
+test("WNACG a lost write response stops the batch and never retries", async () => {
+  const { source, requests } = favoriteSource(() => {
+    throw Object.assign(new Error("Connection lost"), { code: "timeout" });
+  });
+  await assert.rejects(source.addFavorite({ folderId: "7", comicIds: ["12", "34"] }), { code: "outcomeUnknown" });
+  assert.equal(requests.length, 1);
+});
+
+test("WNACG expired sessions are reported rather than treated as successful additions", async () => {
+  const { source, requests } = favoriteSource(() => ({
+    status: 200, body: '<form id="login_form"></form>',
+  }));
+  await assert.rejects(source.addFavorite({ folderId: "7", comicIds: ["12"] }), { code: "loginRequired" });
+  assert.equal(requests.length, 1);
+});
 
 test("WNACG thumbnails follow reading order, not zero-based or arbitrary filenames", async () => {
   for (const labels of [["00", "01", "02"], ["1", "2", "3"], ["cover", "scan-9", "scan-20"]]) {

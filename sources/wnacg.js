@@ -370,6 +370,35 @@ async function wnMutation(base, path, body) {
     throw wnError("requestFailed", "紳士漫畫未能完成收藏操作");
   }
 }
+// Adding is explicit, not a toggle. Use only the write response for confirmation;
+// never scan bookshelf pages before or after this operation.
+async function wnAddFavorite(base, folderId, comicId) {
+  let text;
+  try {
+    text = await wnRequest(
+      base,
+      `/users-save_fav-id-${comicId}.html`,
+      "favc_id=" + encodeURIComponent(folderId),
+      8000,
+    );
+  } catch (error) {
+    if (error.code === "loginRequired" || error.code === "notFound") throw error;
+    throw wnError("outcomeUnknown", "收藏请求结果未知，请到网站核对；未自动重试");
+  }
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (_) {
+    throw wnError("outcomeUnknown", "收藏响应无法确认，请到网站核对；未自动重试");
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data))
+    throw wnError("outcomeUnknown", "收藏响应无法确认，请到网站核对；未自动重试");
+  const flags = [data.ret, data.success, data.status];
+  if (data.error || flags.some((value) => value === false || value === 0))
+    throw wnError("requestFailed", "紳士漫畫未能完成收藏操作");
+  if (!flags.some((value) => value === true || value === 1))
+    throw wnError("outcomeUnknown", "收藏响应无法确认，请到网站核对；未自动重试");
+}
 async function wnFindFavorites(base, folderId, comicIds) {
   const remaining = new Set(comicIds.map(wnId));
   const found = new Map();
@@ -673,20 +702,12 @@ defineSource({
     return null;
   },
   async addFavorite({ folderId, comicIds }) {
+    const folder = wnId(folderId);
+    if (!Array.isArray(comicIds)) throw wnError("invalidData", "无效的漫画列表");
+    const ids = [...new Set(comicIds.map(wnId))];
+    if (!ids.length) return null;
     const base = await wnAuthBase();
-    wnId(folderId);
-    const existing = await wnFindFavorites(base, folderId, comicIds);
-    for (const id of comicIds.map(wnId))
-      if (!existing.has(id)) {
-        await wnMutation(
-          base,
-          `/users-save_fav-id-${id}.html`,
-          "favc_id=" + encodeURIComponent(folderId),
-        );
-      }
-    const confirmed = await wnFindFavorites(base, folderId, comicIds);
-    if (comicIds.some((id) => !confirmed.has(id)))
-      throw wnError("outcomeUnknown", "未能确认收藏结果，请刷新列表");
+    for (const id of ids) await wnAddFavorite(base, folder, id);
     return null;
   },
   async removeFavorite({ folderId, comicIds }) {

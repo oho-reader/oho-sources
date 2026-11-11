@@ -546,6 +546,52 @@ defineSource({
     return list("", page, {}, folderId, true);
   },
 
+  async getFavoriteStates({ comicIds }) {
+    // The host sends one four-request wave per hook to stay within its 30s budget.
+    if (
+      !Array.isArray(comicIds) ||
+      comicIds.length > 4 ||
+      new Set(comicIds).size !== comicIds.length
+    )
+      fail("invalidData", "收藏状态批次最多四册，且漫画 ID 不能重复。");
+    comicIds.forEach(requireComic);
+    if (comicIds.length === 0) return [];
+    const config = await connection();
+    const results = await Promise.all(
+      comicIds.map(async (comicId) => {
+        try {
+          // This endpoint accepts both archive and Tankoubon IDs and returns
+          // exact static memberships. Dynamic search matches are not favorites.
+          const body = await request(config, "archives/" + comicId + "/categories");
+          if (body.success !== 1 || !Array.isArray(body.categories))
+            fail("invalidData", "LANraragi 收藏状态格式错误。");
+          const folderIds = [];
+          const seen = new Set();
+          for (const category of body.categories) {
+            if (
+              !category ||
+              typeof category.id !== "string" ||
+              !category.id.trim() ||
+              seen.has(category.id) ||
+              category.search
+            )
+              fail("invalidData", "LANraragi 收藏状态包含无效或重复的静态分类。");
+            seen.add(category.id);
+            folderIds.push(category.id);
+          }
+          return { value: { comicId, isFavorited: folderIds.length > 0, folderIds } };
+        } catch (error) {
+          return { error };
+        }
+      }),
+    );
+    // Settle the entire wave before reporting a failure; never replace it with
+    // an empty membership or leave requests running after the hook completes.
+    const error = results.find((result) => result.error)?.error;
+    if (error) throw error;
+    return results.map((result) => result.value);
+  },
+
   async createFavoriteFolder({ name }) {
     if (typeof name !== "string" || !name.trim()) fail("invalidData", "名称不能为空。");
     const result = await request(await connection(), "categories", { name: name.trim() }, "PUT");

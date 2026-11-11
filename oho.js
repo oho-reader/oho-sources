@@ -186,7 +186,7 @@
  * @typedef {Object} FavoriteState
  * @property {string} comicId Requested ID, unique in response.
  * @property {boolean | null} isFavorited null means unknown, never false.
- * @property {string[] | null} [folderIds] null/omitted means unknown, [] means known empty; single permits at most one.
+ * @property {string[] | null} [folderIds] null/omitted means unknown, [] means known empty; single permits at most one. Multiple-membership sources with unknown folder membership expose explicit additions only, not checked membership or inferred removals.
  */
 
 /**
@@ -225,7 +225,7 @@
  * @property {(args: {key: string, value: Json}) => Awaitable<null>} [onSettingChanged] Value already saved; throwing does not roll back. Source decides whether to clear credentials.
  * @property {(args: {}) => Awaitable<FavoriteFolder[]>} [getFavoriteFolders]
  * @property {(args: {folderId: string} & ListNavigation) => Awaitable<ComicPage>} [getFavoriteComics] Page mode requires totalPages. Preserve server order, no filters/sort argument.
- * @property {(args: {comicIds: string[]}) => Awaitable<FavoriteState[]>} [getFavoriteStates] At most 200 unique IDs; missing states remain unknown. Never traverse folders to guess membership.
+ * @property {(args: {comicIds: string[]}) => Awaitable<FavoriteState[]>} [getFavoriteStates] At most 200 unique IDs; missing states remain unknown. Display-state lookups use at most one request per comic (batch when available); never traverse folders/pages to guess membership. This display budget does not replace single-membership write safety checks.
  * @property {(args: {comicId: string, folderId: string | null}) => Awaitable<null>} [setFavorite] Single membership: explicit target folder, null removes. Re-read before writing; unknown => stateUnknown. Confirm success; uncertainty => outcomeUnknown, never blind toggle/move replay.
  * @property {(args: {name: string}) => Awaitable<{id: string}>} [createFavoriteFolder]
  * @property {(args: {folderId: string, name: string}) => Awaitable<null>} [renameFavoriteFolder]
