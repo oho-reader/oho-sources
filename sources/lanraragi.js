@@ -676,11 +676,18 @@ defineSource({
     if (start > body.pages.length || (end !== null && end > body.pages.length)) {
       fail("invalidData", "章节范围超出文件实际页数，请检查服务端目录。");
     }
-    const pages = body.pages.map((path, index) => ({
-      id: "page-" + (index + 1),
-      path: imageUrl(config, path),
-    }));
-    return { title, pages: pages.slice(start - 1, end === null ? pages.length : end) };
+    const stop = end === null ? body.pages.length : end;
+    if (stop - start + 1 > 10000) fail("limitExceeded", "章节图片数量过多。");
+    const pages = [];
+    let bytes = 0;
+    // Do not expand unrelated archive pages into full URLs and descriptors.
+    for (let index = start - 1; index < stop; index++) {
+      const page = { id: "page-" + (index + 1), path: imageUrl(config, body.pages[index]) };
+      bytes += 128 + (page.id.length + page.path.length) * 2;
+      if (bytes > 4 * 1024 * 1024) fail("limitExceeded", "章节图片列表过大。");
+      pages.push(page);
+    }
+    return { title, pages };
   },
 
   async resolveImage({ comicId, chapterId, page }) {

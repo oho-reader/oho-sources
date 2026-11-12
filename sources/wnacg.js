@@ -55,6 +55,20 @@ const WN_DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537
 let wnBoot = null;
 let wnRefreshing = null;
 const wnImageCache = new Map();
+let wnImageWork = Promise.resolve();
+const WN_IMAGE_BYTES = 4 * 1024 * 1024;
+function wnTrimImageCache() {
+  let bytes = 0;
+  for (const [key, entry] of wnImageCache) {
+    if (entry.expires <= Date.now()) wnImageCache.delete(key);
+    else bytes += entry.bytes;
+  }
+  while (wnImageCache.size > 8 || bytes > WN_IMAGE_BYTES) {
+    const key = wnImageCache.keys().next().value;
+    bytes -= wnImageCache.get(key).bytes;
+    wnImageCache.delete(key);
+  }
+}
 // Validation, HTML helpers and site requests
 function wnError(code, message) {
   return new oho.Error(code, message);
@@ -295,11 +309,16 @@ function wnString(literal) {
 async function wnImages(base, id) {
   id = wnId(id);
   const key = base + ":" + id;
+  wnTrimImageCache();
   const cached = wnImageCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.promise;
-  const entry = { expires: Date.now() + 60000, promise: null };
-  entry.promise = (async () => {
+  const entry = { expires: Date.now() + 60000, bytes: 0, promise: null };
+  // Parsing duplicates the HTML and produces a descriptor tree. Admit one
+  // such working set at a time, independently of the retained-cache budget.
+  entry.promise = wnImageWork.then(async () => {
     const body = await wnRequest(base, `/photos-gallery-aid-${id}.html`);
+    if (body.length * 2 > 8 * 1024 * 1024)
+      throw wnError("limitExceeded", "漫画图片列表页面过大");
     const decoded = body.replace(
       /document\.write(?:ln)?\(\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')\s*\)\s*;?/g,
       (_, literal) => wnString(literal),
@@ -307,23 +326,31 @@ async function wnImages(base, id) {
     const list = /\b(?:var|let|const)\s+imglist\s*=\s*\[([\s\S]*?)\]\s*;/.exec(decoded)?.[1];
     if (!list) throw wnError("invalidData", "未找到漫画图片列表");
     const pages = [];
+    let bytes = 0;
     const pattern =
       /\burl\s*:\s*(?:fast_img_host\s*\+\s*)?("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/g;
     for (const match of list.matchAll(pattern)) {
       const url = wnString(match[1]);
       // Relative paths here are bookmark prompts, not comic pages.
       if (!/^(?:https?:)?\/\//i.test(url)) continue;
-      pages.push({ id: String(pages.length + 1), url: wnMedia(url, base) });
+      const page = { id: String(pages.length + 1), url: wnMedia(url, base) };
+      bytes += 128 + (page.id.length + page.url.length) * 2;
+      if (pages.length >= 10000 || bytes > WN_IMAGE_BYTES)
+        throw wnError("limitExceeded", "漫画图片列表过大");
+      pages.push(page);
     }
     if (!pages.length) throw wnError("invalidData", "漫画图片列表为空");
+    entry.bytes = bytes;
+    wnTrimImageCache();
     return pages;
-  })();
+  });
+  wnImageWork = entry.promise.then(() => {}, () => {});
   entry.promise.catch(() => {
     if (wnImageCache.get(key) === entry) wnImageCache.delete(key);
   });
   wnImageCache.delete(key);
   wnImageCache.set(key, entry);
-  if (wnImageCache.size > 8) wnImageCache.delete(wnImageCache.keys().next().value);
+  wnTrimImageCache();
   return entry.promise;
 }
 async function wnReading(base, id) {

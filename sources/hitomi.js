@@ -48,11 +48,26 @@ const rankingFilter = {
   type: "dropdown",
   label: "排行榜",
   default: "today",
-  options: periods.map((value, i) => ({ value, label: ["Today", "Week", "Month", "Year"][i] })),
+  options: periods.map((value, i) => ({
+    value,
+    label: ["Today", "Week", "Month", "Year"][i],
+  })),
 };
 // Runtime caches and bounded request scheduling
 const galleryCache = new Map();
 const searchCache = new Map();
+const galleryCacheBytes = 4 * 1024 * 1024;
+function trimGalleryCache() {
+  let bytes = 0;
+  for (const entry of galleryCache.values()) bytes += entry.bytes;
+  while (bytes > galleryCacheBytes) {
+    const key = galleryCache.keys().next().value;
+    bytes -= galleryCache.get(key).bytes;
+    galleryCache.delete(key);
+  }
+}
+// Only one matcher may retain full indexes/bitmaps at a time.
+let searchWork = Promise.resolve();
 let routing;
 let routingLoad;
 let activeRequests = 0;
@@ -103,7 +118,10 @@ async function request(path, { bytes = false, range = null } = {}) {
   const response = await withRequestSlot(() =>
     oho.http.request({
       url: indexOrigin + path,
-      headers: { Referer: origin, ...(range ? { Range: `bytes=${range[0]}-${range[1]}` } : {}) },
+      headers: {
+        Referer: origin,
+        ...(range ? { Range: `bytes=${range[0]}-${range[1]}` } : {}),
+      },
       responseType: bytes ? "bytes" : "text",
       timeoutMs: 8000,
     }),
@@ -195,15 +213,20 @@ async function nozomi(state, page = null) {
     )
       fail("列表索引范围不匹配");
   }
-  let ids = galleryIds(response.body);
-  const count = match ? Number(match[1]) / 4 : ids.length;
+  if (!(response.body instanceof Uint8Array) || response.body.length % 4) fail("无效的画廊索引");
+  if (response.body.length > maxIndexBytes) fail("搜索索引过大", "limitExceeded");
+  const count = match ? Number(match[1]) / 4 : response.body.length / 4;
   if (!Number.isSafeInteger(count)) fail("无效的索引总数");
-  if (page !== null && response.status === 200) ids = ids.slice((page - 1) * 25, page * 25);
+  // A server ignoring Range must not turn a single list page into a
+  // million-element JS number array.
+  const bytes =
+    response.status === 200 ? response.body.subarray((page - 1) * 100, page * 100) : response.body;
+  const ids = galleryIds(bytes);
   return { ids, count };
 }
-// The native bridge expands byte payloads while reviving them. Keep each
-// crossing small even when the complete website index contains millions of IDs.
+// Bound temporary HTTP buffers independently of the complete index size.
 const chunkBytes = 65536;
+const maxIndexBytes = 8000000;
 async function rangeBytes(path, offset, length) {
   if (
     !Number.isSafeInteger(offset) ||
@@ -226,11 +249,15 @@ async function rangeBytes(path, offset, length) {
     );
     return bytes;
   }
-  const response = await request(path, { bytes: true, range: [offset, offset + length - 1] });
+  const response = await request(path, {
+    bytes: true,
+    range: [offset, offset + length - 1],
+  });
   if (response.status !== 206 && response.status !== 200) fail("无法读取搜索索引", "requestFailed");
   const bytes = response.body;
   if (!(bytes instanceof Uint8Array)) fail("无效的二进制响应");
   if (response.status === 200) {
+    if (bytes.length > maxIndexBytes + 4) fail("搜索索引过大", "limitExceeded");
     if (bytes.length < offset + length) fail("索引范围缺失");
     return bytes.slice(offset, offset + length);
   }
@@ -239,15 +266,26 @@ async function rangeBytes(path, offset, length) {
   return bytes;
 }
 async function fullIndex(path) {
-  const first = await request(path, { bytes: true, range: [0, chunkBytes - 1] });
+  const first = await request(path, {
+    bytes: true,
+    range: [0, chunkBytes - 1],
+  });
   if (first.status === 404 || first.status === 416) return new Uint8Array(0);
   const match = /^bytes 0-\d+\/(\d+)$/i.exec(header(first, "content-range"));
   const length = match ? Number(match[1]) : first.body.length;
-  if (length % 4 || length > 8000000 || length < first.body.length)
+  if (
+    !Number.isSafeInteger(length) ||
+    length % 4 ||
+    length > maxIndexBytes ||
+    length < first.body.length
+  )
     fail("搜索索引过大或格式无效", "limitExceeded");
+  if (first.status === 200) {
+    if (first.body.length !== length) fail("服务器未提供完整索引");
+    return first.body;
+  }
   const bytes = new Uint8Array(length);
   bytes.set(first.body);
-  if (first.status === 200 && first.body.length !== length) fail("服务器未提供完整索引");
   const offsets = [];
   for (let offset = first.body.length; offset < length; offset += chunkBytes) offsets.push(offset);
   await pool(offsets, async (offset) =>
@@ -255,12 +293,13 @@ async function fullIndex(path) {
   );
   return bytes;
 }
-function membership(bytes) {
+function membership(bytes, union = null) {
+  if (bytes.length > maxIndexBytes) fail("搜索索引过大", "limitExceeded");
   if (bytes.length % 4) fail("无效的索引长度");
   let max = 0;
   for (let i = 0; i < bytes.length; i += 4) max = Math.max(max, uint32(bytes, i));
   if (max > 67108863) fail("画廊 ID 超出索引范围", "limitExceeded");
-  const bits = new Uint8Array((max >>> 3) + 1);
+  const bits = union || new Uint8Array((max >>> 3) + 1);
   for (let i = 0; i < bytes.length; i += 4) {
     const id = uint32(bytes, i);
     bits[id >>> 3] |= 1 << (id & 7);
@@ -373,42 +412,32 @@ async function matchingIds(parsed, state) {
     version = String(response.body).trim();
     if (response.status !== 200 || !/^[0-9]+$/.test(version)) fail("无效的搜索索引版本");
   }
-  const anchor = parsed.positive.findIndex((term) => term.namespace);
-  let base;
-  const terms = await pool(allTerms, async (term, i) => {
-    const bytes = term.namespace
-      ? (await nozomi(termState(term, state))).ids
-      : await wordIds(term.value, version);
-    if (i === anchor) base = bytes;
-    return i === anchor ? null : membership(bytes);
-  });
-  let index = 0;
-  const positives = terms.slice(index, (index += parsed.positive.length)).filter(Boolean);
-  const negatives = terms.slice(index, (index += parsed.negative.length));
-  const unions = parsed.groups.map((group) => {
-    const members = terms.slice(index, (index += group.length));
-    const bits = new Uint8Array(Math.max(...members.map((bytes) => bytes.length)));
-    for (const member of members) for (let i = 0; i < member.length; i++) bits[i] |= member[i];
-    return bits;
-  });
-  // Keep server ordering independently of query term order. All large sets use
-  // packed IDs/bitmaps, never million-element JS arrays or Sets.
-  if (!base) base = (await nozomi(state)).ids;
-  if (!positives.length && !negatives.length && !unions.length) return base;
-  const result = new Uint8Array(base.length);
-  let length = 0;
-  for (let offset = 0; offset < base.length; offset += 4) {
-    const id = uint32(base, offset);
-    if (
-      positives.every((bits) => includesId(bits, id)) &&
-      !negatives.some((bits) => includesId(bits, id)) &&
-      unions.every((bits) => includesId(bits, id))
-    ) {
-      result.set(base.subarray(offset, offset + 4), length);
-      length += 4;
+  const readTerm = async (term) =>
+    term.namespace ? (await nozomi(termState(term, state))).ids : wordIds(term.value, version);
+  const anchor = parsed.positive.find((term) => term.namespace);
+  const base = anchor ? await readTerm(anchor) : (await nozomi(state)).ids;
+  let length = base.length;
+  // Compact in place, preserving server order. Never retain one bitmap per
+  // search term or allocate another full-size result for each intersection.
+  function filter(bits, exclude = false) {
+    let output = 0;
+    for (let offset = 0; offset < length; offset += 4) {
+      if (includesId(bits, uint32(base, offset)) === exclude) continue;
+      for (let i = 0; i < 4; i++) base[output + i] = base[offset + i];
+      output += 4;
     }
+    length = output;
   }
-  return result.slice(0, length);
+  for (const term of parsed.positive) {
+    if (term !== anchor) filter(membership(await readTerm(term)));
+  }
+  for (const term of parsed.negative) filter(membership(await readTerm(term)), true);
+  for (const group of parsed.groups) {
+    const union = new Uint8Array(8 * 1024 * 1024);
+    for (const term of group) membership(await readTerm(term), union);
+    filter(union);
+  }
+  return length === base.length ? base : base.slice(0, length);
 }
 // A seeded permutation supports independent random pages without shuffling a
 // million IDs in one synchronous engine turn. Cycle walking preserves bijection
@@ -449,7 +478,11 @@ async function resultPage(query, sort, page) {
     const key = JSON.stringify([query, sort]);
     let cached = searchCache.get(key);
     if (!cached || page === 1 || Date.now() - cached.time > 300000) {
-      const promise = matchingIds(parsed, state);
+      const promise = searchWork.then(() => matchingIds(parsed, state));
+      searchWork = promise.then(
+        () => {},
+        () => {},
+      );
       cached = remember(
         searchCache,
         key,
@@ -472,7 +505,10 @@ async function resultPage(query, sort, page) {
         ids.push(uint32(all, randomPosition(i, count, cached.seed) * 4));
     } else ids = galleryIds(all.slice((page - 1) * 100, page * 100));
   }
-  return { items: await summaries(ids), totalPages: Math.max(1, Math.ceil(count / 25)) };
+  return {
+    items: await summaries(ids),
+    totalPages: Math.max(1, Math.ceil(count / 25)),
+  };
 }
 // Gallery metadata, tags and list snapshots
 function thumbnail(hash, big = false) {
@@ -558,6 +594,8 @@ async function gallery(comicId) {
     const promise = (async () => {
       const response = await request("galleries/" + id + ".js");
       if (response.status === 404) fail("漫画不存在", "notFound");
+      if (response.body.length * 2 > galleryCacheBytes)
+        fail("漫画详情过大", "limitExceeded");
       const match = /^\s*var\s+galleryinfo\s*=\s*([\s\S]*?)\s*;?\s*$/.exec(response.body);
       if (!match) fail("无效的漫画详情");
       const data = JSON.parse(match[1]);
@@ -568,10 +606,17 @@ async function gallery(comicId) {
         !Array.isArray(data.files)
       )
         fail("漫画详情不匹配");
+      const bytes = response.body.length * 2 + data.files.length * 128;
+      if (data.files.length > 10000 || bytes > galleryCacheBytes)
+        fail("漫画图片列表过大", "limitExceeded");
       for (const file of data.files) hashOf(file.hash);
+      if (galleryCache.get(id) === cached) {
+        cached.bytes = bytes;
+        trimGalleryCache();
+      }
       return data;
     })();
-    cached = remember(galleryCache, id, { time: Date.now(), promise }, 4);
+    cached = remember(galleryCache, id, { time: Date.now(), promise, bytes: 0 }, 4);
     promise.catch(() => {
       if (galleryCache.get(id) === cached) galleryCache.delete(id);
     });
@@ -658,7 +703,10 @@ async function summary(gid) {
     description: null,
     ...(language
       ? {
-          badge: { text: language.replace(/^[a-z]/, (c) => c.toUpperCase()), tagGroup: "language" },
+          badge: {
+            text: language.replace(/^[a-z]/, (c) => c.toUpperCase()),
+            tagGroup: "language",
+          },
         }
       : {}),
   };
@@ -689,7 +737,13 @@ function parseRouting(script) {
   const rest = body.replace(/case\s+\d+\s*:/g, "").trim();
   const changed = /^o\s*=\s*([01])\s*;\s*break\s*;$/.exec(rest);
   if (!cases.size || !changed) fail("图片分片格式已更改");
-  return { base, cases, normal: Number(method[1]), changed: Number(changed[1]), time: Date.now() };
+  return {
+    base,
+    cases,
+    normal: Number(method[1]),
+    changed: Number(changed[1]),
+    time: Date.now(),
+  };
 }
 async function imageRouting() {
   if (routing && Date.now() - routing.time < 60000) return routing;
@@ -758,7 +812,10 @@ defineSource({
           target: { kind: "category", query: "type:" + value },
         })),
       },
-      { title: "排行榜", items: [{ title: "排行榜", target: { kind: "ranking" } }] },
+      {
+        title: "排行榜",
+        items: [{ title: "排行榜", target: { kind: "ranking" } }],
+      },
     ];
   },
   async getListFilters({ target }) {
@@ -790,7 +847,13 @@ defineSource({
       tags: [
         ...result.tags,
         ...(data.files.length
-          ? [{ kind: "metadata", group: "页数", name: String(data.files.length) }]
+          ? [
+              {
+                kind: "metadata",
+                group: "页数",
+                name: String(data.files.length),
+              },
+            ]
           : []),
         ...(data.date ? [{ kind: "metadata", group: "上传时间", name: dateText(data.date) }] : []),
       ],
@@ -803,7 +866,10 @@ defineSource({
     if (!data.files.length) fail("漫画没有图片", "notFound");
     return {
       title: data.title,
-      pages: data.files.map((file, i) => ({ id: String(i + 1), hash: file.hash })),
+      pages: data.files.map((file, i) => ({
+        id: String(i + 1),
+        hash: file.hash,
+      })),
     };
   },
   async getThumbnails({ comicId, cursor = null }) {

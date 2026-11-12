@@ -487,14 +487,21 @@ async function galleryData(id, params = {}) {
     fail("invalidData", "作品身份不匹配");
   return data;
 }
-function galleryPages(data) {
+function galleryPages(data, descriptors = true) {
   if (!Array.isArray(data.pages) || !data.pages.length) fail("invalidData", "作品没有可阅读的图片");
   if (data.pages.length > 10000) fail("limitExceeded", "作品图片数量过多");
-  return data.pages.map((page, index) => {
-    const url = mediaUrl(page.path);
-    if (!url) fail("invalidData", "正文图片地址缺失");
-    return { id: String(index + 1), path: page.path };
-  });
+  const pages = [];
+  let bytes = 0;
+  for (let index = 0; index < data.pages.length; index++) {
+    const page = data.pages[index];
+    const id = String(index + 1);
+    const path = page && page.path;
+    bytes += 128 + (id.length + (typeof path === "string" ? path.length : 0)) * 2;
+    if (bytes > 4 * 1024 * 1024) fail("limitExceeded", "作品图片列表过大");
+    if (!mediaUrl(path)) fail("invalidData", "正文图片地址缺失");
+    if (descriptors) pages.push({ id, path });
+  }
+  return pages;
 }
 // Favorites and browser authentication
 function folder(id) {
@@ -709,7 +716,7 @@ defineSource({
     let pages;
     try {
       const data = await galleryData(id);
-      galleryPages(data);
+      galleryPages(data, false);
       pages = data.pages;
     } catch (error) {
       if (

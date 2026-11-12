@@ -694,7 +694,8 @@ async function pageCount(html) {
       const m = /([\d,]+)\s+pages?/i.exec(await text(row.html, ".gdt2"));
       if (m) {
         const count = Number(m[1].replace(/,/g, ""));
-        if (count > 0 && count <= 100000) return count;
+        if (count > 10000) fail("limitExceeded", "画廊图片数量过多");
+        if (Number.isSafeInteger(count) && count > 0) return count;
       }
     }
   }

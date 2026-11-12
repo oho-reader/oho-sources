@@ -6,40 +6,73 @@ const { runInNewContext } = require("node:vm");
 function loadSource(series, thumbnails = null, host = {}) {
   let source;
   runInNewContext(readFileSync(`${__dirname}/../sources/wnacg.js`, "utf8"), {
-    defineSource(value) { source = value; },
+    defineSource(value) {
+      source = value;
+    },
     oho: {
       Error: class extends Error {
-        constructor(code, message) { super(message); this.code = code; }
+        constructor(code, message) {
+          super(message);
+          this.code = code;
+        }
       },
-      settings: { async get(key) { return key === "domain0" ? "https://wnacg.com" : null; } },
-      storage: { async get() { return null; } },
-      http: { async request({ url }) {
-        const page = /photos-index-page-(\d+)/.exec(url)?.[1] || "1";
-        return { status: 200, body: `fixture-${page}` };
-      } },
+      settings: {
+        async get(key) {
+          return key === "domain0" ? "https://wnacg.com" : null;
+        },
+      },
+      storage: {
+        async get() {
+          return null;
+        },
+      },
+      http: {
+        async request({ url }) {
+          const page = /photos-index-page-(\d+)/.exec(url)?.[1] || "1";
+          return { status: 200, body: `fixture-${page}` };
+        },
+      },
       html: {
         async select(html, selector) {
           if (thumbnails) {
             const page = Number(html.replace("fixture-", ""));
             if (selector === "li.gallary_item") {
-              return (thumbnails[page - 1] || []).map((label) => ({ html: `thumb:${label}` }));
+              return (thumbnails[page - 1] || []).map((label) => ({
+                html: `thumb:${label}`,
+              }));
             }
             if (selector === "div.pic_box.tb > a > img") {
-              return [{ attributes: { src: `//images.example/${html}.jpg`, alt: html } }];
+              return [
+                {
+                  attributes: {
+                    src: `//images.example/${html}.jpg`,
+                    alt: html,
+                  },
+                },
+              ];
             }
-            if (selector === "span.name") return [{ text: html.replace("thumb:", "") }];
-            if (selector === "div.f_left.paginator a, div.f_left.paginator .thispage") {
+            if (selector === "span.name")
+              return [{ text: html.replace("thumb:", "") }];
+            if (
+              selector ===
+              "div.f_left.paginator a, div.f_left.paginator .thispage"
+            ) {
               return [{ text: String(thumbnails.length), attributes: {} }];
             }
           }
           const nodes = {
             "div.userwrap > h2": [{ text: "Test comic" }],
             "#sr_pub": series ? [{ text: "Series" }] : [],
-            "div.asTBcell.uwconn > label": [{ text: "分類：同人誌" }, { text: `${series ? "章節" : "頁數"}：42` }],
+            "div.asTBcell.uwconn > label": [
+              { text: "分類：同人誌" },
+              { text: `${series ? "章節" : "頁數"}：42` },
+            ],
             "div.asTBcell.uwconn a.tagshow": [{ text: "Sample genre" }],
             "div.asTBcell.uwuinfo > a > p": [{ text: "Sample uploader" }],
             "div.grid div.gallary_wrap > ul.cc > li": [{ html: "card" }],
-            "div.pic_box > a": [{ attributes: { href: "/photos-index-aid-1.html" } }],
+            "div.pic_box > a": [
+              { attributes: { href: "/photos-index-aid-1.html" } },
+            ],
             "div.info > div.title > a": [{ text: "Test comic" }],
           };
           return nodes[selector] || [];
@@ -54,31 +87,55 @@ function loadSource(series, thumbnails = null, host = {}) {
 function favoriteSource(respond) {
   const requests = [];
   const source = loadSource(false, null, {
-    storage: { async get(key) {
-      return key === "account" ? { base: "https://wnacg.com" } : null;
-    } },
-    http: { async request(request) {
-      requests.push(request);
-      return respond(request);
-    } },
+    storage: {
+      async get(key) {
+        return key === "account" ? { base: "https://wnacg.com" } : null;
+      },
+    },
+    http: {
+      async request(request) {
+        requests.push(request);
+        return respond(request);
+      },
+    },
   });
   return { source, requests };
 }
 
 test("WNACG additions make exactly one POST per comic with no bookshelf scans", async () => {
   const { source, requests } = favoriteSource(() => ({
-    status: 200, body: JSON.stringify({ ret: true, html: "Saved" }),
+    status: 200,
+    body: JSON.stringify({ ret: true, html: "Saved" }),
   }));
-  assert.equal(await source.addFavorite({ folderId: "7", comicIds: ["12", "34", "12"] }), null);
-  assert.deepEqual(requests.map(({ url, method, body }) => ({ url, method, body })), [
-    { url: "https://wnacg.com/users-save_fav-id-12.html", method: "POST", body: "favc_id=7" },
-    { url: "https://wnacg.com/users-save_fav-id-34.html", method: "POST", body: "favc_id=7" },
-  ]);
+  assert.equal(
+    await source.addFavorite({ folderId: "7", comicIds: ["12", "34", "12"] }),
+    null,
+  );
+  assert.deepEqual(
+    requests.map(({ url, method, body }) => ({ url, method, body })),
+    [
+      {
+        url: "https://wnacg.com/users-save_fav-id-12.html",
+        method: "POST",
+        body: "favc_id=7",
+      },
+      {
+        url: "https://wnacg.com/users-save_fav-id-34.html",
+        method: "POST",
+        body: "favc_id=7",
+      },
+    ],
+  );
 });
 
 test("WNACG validates the entire add batch before writing", async () => {
-  const { source, requests } = favoriteSource(() => { throw new Error("Unexpected request"); });
-  await assert.rejects(source.addFavorite({ folderId: "7", comicIds: ["12", "bad-id"] }), { code: "invalidData" });
+  const { source, requests } = favoriteSource(() => {
+    throw new Error("Unexpected request");
+  });
+  await assert.rejects(
+    source.addFavorite({ folderId: "7", comicIds: ["12", "bad-id"] }),
+    { code: "invalidData" },
+  );
   assert.equal(requests.length, 0);
 });
 
@@ -89,20 +146,36 @@ test("WNACG additions reject explicit business failures without retries or scans
     { status: false },
     { ret: true, error: "Internal server error" },
   ]) {
-    const { source, requests } = favoriteSource(() => ({ status: 200, body: JSON.stringify(body) }));
-    await assert.rejects(source.addFavorite({ folderId: "7", comicIds: ["12"] }), (error) => {
-      assert.equal(error.code, "requestFailed");
-      assert.ok(!error.message.includes("Internal server error"));
-      return true;
-    });
+    const { source, requests } = favoriteSource(() => ({
+      status: 200,
+      body: JSON.stringify(body),
+    }));
+    await assert.rejects(
+      source.addFavorite({ folderId: "7", comicIds: ["12"] }),
+      (error) => {
+        assert.equal(error.code, "requestFailed");
+        assert.ok(!error.message.includes("Internal server error"));
+        return true;
+      },
+    );
     assert.equal(requests.length, 1);
   }
 });
 
 test("WNACG ambiguous successful HTTP responses remain unknown without verification scans", async () => {
-  for (const body of ["", "<html>Saved?</html>", "{}", "null", "[]", '{"ret":"true"}']) {
+  for (const body of [
+    "",
+    "<html>Saved?</html>",
+    "{}",
+    "null",
+    "[]",
+    '{"ret":"true"}',
+  ]) {
     const { source, requests } = favoriteSource(() => ({ status: 200, body }));
-    await assert.rejects(source.addFavorite({ folderId: "7", comicIds: ["12"] }), { code: "outcomeUnknown" });
+    await assert.rejects(
+      source.addFavorite({ folderId: "7", comicIds: ["12"] }),
+      { code: "outcomeUnknown" },
+    );
     assert.equal(requests.length, 1);
   }
 });
@@ -111,34 +184,59 @@ test("WNACG a lost write response stops the batch and never retries", async () =
   const { source, requests } = favoriteSource(() => {
     throw Object.assign(new Error("Connection lost"), { code: "timeout" });
   });
-  await assert.rejects(source.addFavorite({ folderId: "7", comicIds: ["12", "34"] }), { code: "outcomeUnknown" });
+  await assert.rejects(
+    source.addFavorite({ folderId: "7", comicIds: ["12", "34"] }),
+    { code: "outcomeUnknown" },
+  );
   assert.equal(requests.length, 1);
 });
 
 test("WNACG expired sessions are reported rather than treated as successful additions", async () => {
   const { source, requests } = favoriteSource(() => ({
-    status: 200, body: '<form id="login_form"></form>',
+    status: 200,
+    body: '<form id="login_form"></form>',
   }));
-  await assert.rejects(source.addFavorite({ folderId: "7", comicIds: ["12"] }), { code: "loginRequired" });
+  await assert.rejects(
+    source.addFavorite({ folderId: "7", comicIds: ["12"] }),
+    { code: "loginRequired" },
+  );
   assert.equal(requests.length, 1);
 });
 
 test("WNACG thumbnails follow reading order, not zero-based or arbitrary filenames", async () => {
-  for (const labels of [["00", "01", "02"], ["1", "2", "3"], ["cover", "scan-9", "scan-20"]]) {
+  for (const labels of [
+    ["00", "01", "02"],
+    ["1", "2", "3"],
+    ["cover", "scan-9", "scan-20"],
+  ]) {
     const source = loadSource(false, [labels.slice(0, 2), labels.slice(2)]);
     const first = await source.getThumbnails({ comicId: "46735" });
-    assert.deepEqual(Array.from(first.items, (item) => item.pageIndex), [0, 1]);
-    assert.deepEqual(Array.from(first.items, (item) => item.id), ["1", "2"]);
+    assert.deepEqual(
+      Array.from(first.items, (item) => item.pageIndex),
+      [0, 1],
+    );
+    assert.deepEqual(
+      Array.from(first.items, (item) => item.id),
+      ["1", "2"],
+    );
     assert.ok(first.nextCursor);
-    const second = await source.getThumbnails({ comicId: "46735", cursor: first.nextCursor });
-    assert.deepEqual(Array.from(second.items, (item) => item.pageIndex), [2]);
+    const second = await source.getThumbnails({
+      comicId: "46735",
+      cursor: first.nextCursor,
+    });
+    assert.deepEqual(
+      Array.from(second.items, (item) => item.pageIndex),
+      [2],
+    );
     assert.equal(second.items[0].id, "3");
     assert.equal(second.nextCursor, null);
   }
 });
 
 test("WNACG can return an empty thumbnail list", async () => {
-  const result = await loadSource(false, [[]]).getThumbnails({ comicId: "46735" });
+  const result = await loadSource(false, [[]]).getThumbnails({
+    comicId: "46735",
+  });
   assert.equal(result.items.length, 0);
   assert.equal(result.nextCursor, null);
 });
@@ -146,21 +244,90 @@ test("WNACG can return an empty thumbnail list", async () => {
 for (const series of [false, true]) {
   test(`WNACG ${series ? "chapter" : "page"} counts stay out of cached list tags`, async () => {
     const source = loadSource(series);
-    const list = await source.getList({ target: { kind: "category", path: "/albums.html" }, page: 1 });
+    const list = await source.getList({
+      target: { kind: "category", path: "/albums.html" },
+      page: 1,
+    });
     assert.equal(list.items.length, 1);
     assert.equal(list.items[0].tags, undefined);
 
     const detail = await source.getComic({ comicId: "1" });
-    const count = detail.tags.find((tag) => tag.group === (series ? "章節" : "頁數"));
+    const count = detail.tags.find(
+      (tag) => tag.group === (series ? "章節" : "頁數"),
+    );
     assert.equal(count.name, "42");
     assert.equal(count.kind, "metadata");
     assert.equal(count.searchQuery, undefined);
     assert.equal(count.listTarget, undefined);
-    assert.equal(detail.tags.find((tag) => tag.group === "上傳者").kind, "metadata");
+    assert.equal(
+      detail.tags.find((tag) => tag.group === "上傳者").kind,
+      "metadata",
+    );
 
     // History and library lists project tags from persisted details, not source list responses.
     const cached = JSON.parse(JSON.stringify(detail));
     const visible = cached.tags.filter((tag) => tag.kind !== "metadata");
-    assert.deepEqual(visible.map((tag) => tag.name), ["同人誌", "Sample genre"]);
+    assert.deepEqual(
+      visible.map((tag) => tag.name),
+      ["同人誌", "Sample genre"],
+    );
   });
 }
+
+function readingSource(makeUrls) {
+  const requests = [];
+  const source = loadSource(false, null, {
+    http: {
+      async request({ url }) {
+        const id = /photos-gallery-aid-(\d+)/.exec(url)?.[1];
+        assert.ok(id);
+        requests.push(id);
+        return {
+          status: 200,
+          body:
+            "var imglist = [" +
+            makeUrls(id)
+              .map((url) => `{url:${JSON.stringify(url)}}`)
+              .join(",") +
+            "];",
+        };
+      },
+    },
+  });
+  return { source, requests };
+}
+
+test("WNACG cache evicts by descriptor memory, not only gallery count", async () => {
+  const { source, requests } = readingSource((id) =>
+    Array.from(
+      { length: 1000 },
+      (_, i) => `https://images.example/${"x".repeat(500)}/${id}/${i}.jpg`,
+    ),
+  );
+  for (const comicId of ["1", "1", "2", "3", "4", "1"]) {
+    const result = await source.resolveImage({ comicId, pageIndex: 0 });
+    assert.ok(result.url.endsWith(`/${comicId}/0.jpg`));
+  }
+  assert.equal(requests.filter((id) => id === "1").length, 2);
+});
+
+test("WNACG rejects excessive image lists and permits retry after failure", async () => {
+  let oversized = true;
+  const { source, requests } = readingSource(() =>
+    oversized
+      ? Array.from(
+          { length: 10001 },
+          (_, i) => `https://images.example/${i}.jpg`,
+        )
+      : ["https://images.example/recovered.jpg"],
+  );
+  await assert.rejects(source.resolveImage({ comicId: "1", pageIndex: 0 }), {
+    code: "limitExceeded",
+  });
+  oversized = false;
+  assert.equal(
+    (await source.resolveImage({ comicId: "1", pageIndex: 0 })).url,
+    "https://images.example/recovered.jpg",
+  );
+  assert.equal(requests.length, 2);
+});
