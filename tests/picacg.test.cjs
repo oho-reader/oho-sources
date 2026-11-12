@@ -52,6 +52,56 @@ function loadSource(respond) {
   });
   return { source, requests };
 }
+function comic(overrides = {}) {
+  return {
+    _id: comicId,
+    title: "Fixture comic",
+    author: "Fixture author",
+    thumb: { fileServer: "https://images.example", path: "cover.jpg" },
+    pagesCount: 42,
+    likesCount: 12,
+    categories: ["Category"],
+    tags: ["Content tag"],
+    ...overrides,
+  };
+}
+
+for (const count of [0, 17, undefined, -1, "12", 1.5]) {
+  test(`detail exposes validated comment count (${count}) without metadata tag`, async () => {
+    const { source } = loadSource(({ url }) => url.endsWith("/recommendation")
+      ? { comics: [comic({ commentsCount: count })] }
+      : { comic: comic({ commentsCount: count, _creator: { name: "Uploader" } }) });
+    const result = JSON.parse(JSON.stringify(await source.getComic({ comicId })));
+    assert.equal(result.commentCount, Number.isSafeInteger(count) && count >= 0 ? count : null);
+    assert.equal(result.related[0].commentCount, result.commentCount);
+    assert.ok(!result.tags.some((tag) => tag.group === "评论"));
+    const metadata = result.tags.filter((tag) => tag.kind === "metadata");
+    assert.ok(metadata.some((tag) => tag.group === "页数" && tag.name === "42"));
+    for (const tag of metadata) {
+      assert.equal(tag.searchQuery, undefined);
+      assert.equal(tag.listTarget, undefined);
+    }
+    assert.deepEqual(result.tags.filter((tag) => tag.kind !== "metadata").map((tag) => tag.name),
+      ["Fixture author", "Category", "Content tag"]);
+  });
+}
+
+test("all list builders include page counts without detail requests", async () => {
+  const { source, requests } = loadSource(() => ({ comics: { pages: 1, docs: [comic()] } }));
+  const results = [
+    await source.getList({ target: { kind: "latest" }, page: 1 }),
+    await source.search({ query: "fixture", page: 1 }),
+    await source.getFavoriteComics({ folderId: "favorites", page: 1 }),
+  ];
+  for (const result of results) assert.equal(result.items[0].footer, "42P | 12 likes");
+  assert.equal(requests.length, 3);
+  const unpaged = loadSource(() => ({ comics: [comic()] }));
+  for (const target of [{ kind: "random" }, { kind: "ranking", period: "H24" }]) {
+    const result = await unpaged.source.getList({ target, page: 1 });
+    assert.equal(result.items[0].footer, "42P | 12 likes");
+  }
+});
+
 function page(id, path = `${id}.jpg`) {
   return {
     _id: id.toString(16).padStart(24, "0"),

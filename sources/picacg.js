@@ -341,6 +341,7 @@ function picaComic(value) {
     subtitle: picaText(data.author),
     coverUrl: picaMedia(data.thumb),
     footer: footer || null,
+    commentCount: picaCount(data.commentsCount),
     tags: [...picaTags(data.tags, "标签"), ...picaTags(data.categories, "分类", "category", "c")],
   };
 }
@@ -607,7 +608,6 @@ defineSource({
       ["更新时间", date && /^\d{4}-\d{2}-\d{2}/.test(date) ? date.slice(0, 10) : date],
       ["页数", picaCount(data.pagesCount)],
       ["点赞", picaCount(data.likesCount)],
-      ["评论", picaCount(data.commentsCount)],
     ]
       .filter(([, value]) => value !== null)
       .map(([group, value]) => ({

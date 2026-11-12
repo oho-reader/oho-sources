@@ -95,6 +95,48 @@ test("WebView login still rejects a real verification challenge", async () => {
   assert.equal(result.message, "已登录 Test account；EH 可用，EX 可用");
 });
 
+for (const [length, expected] of [["42 pages", "42P"], ["1,234 pages", "1234P"], ["1 page", "1P"], ["unknown", null]]) {
+  test(`list footers retain dates and include available page counts (${length})`, async () => {
+    let source;
+    const requests = [];
+    runInNewContext(readFileSync(`${__dirname}/../sources/ehentai.js`, "utf8"), {
+      defineSource(value) { source = value; },
+      oho: {
+        settings: { async get() { return null; } },
+        storage: { async get() { return null; } },
+        cookies: { async get() { return []; }, async set() {} },
+        crypto: {
+          async encode() { return new Uint8Array(1); },
+          async md5() { return new Uint8Array(16); },
+          async decode() { return "scope"; },
+        },
+        http: { async request({ url }) { requests.push(url); return { status: 200, body: "fixture" }; } },
+        html: {
+          async select(html, selector) {
+            if (selector.startsWith("#gn, #gdt")) return [{ text: "Content" }];
+            if (selector === "table.itg > tbody > tr, div.gl1t") return [{ html: "row" }];
+            if (selector === "a") return [{ text: "Gallery", attributes: { href: "https://e-hentai.org/g/1/0123456789/" } }];
+            if (selector === ".glink") return [{ text: "Gallery" }];
+            if (selector === '[id^="posted_"]') return [{ text: "2026-01-02 03:04" }];
+            if (selector === "div") return [{ text: "100 likes" }, { text: length }];
+            return [];
+          },
+        },
+      },
+    });
+    const results = [
+      await source.search({ query: "test" }),
+      await source.getList({ target: { kind: "latest" } }),
+      await source.getFavoriteComics({ folderId: "all" }),
+    ];
+    for (const result of results) {
+      assert.equal(result.items[0].footer, "2026-01-02 03:04" + (expected ? " | " + expected : ""));
+      assert.equal(result.items[0].commentCount, undefined);
+    }
+    assert.equal(requests.length, 3);
+  });
+}
+
 test("E-Hentai detail metadata stays out of cached list tags", async () => {
   let source;
   const rows = {

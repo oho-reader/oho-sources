@@ -396,9 +396,15 @@ async function parseComic(html, id, detail = false) {
     const subtitle = await text(html, "#gj");
     result.subtitle = subtitle && subtitle !== result.title ? subtitle : null;
   }
-  if (!detail)
-    result.footer =
-      (await text(html, '[id^="posted_"]')) || (await text(html, '[id^="postedpop_"]')) || null;
+  if (!detail) {
+    const posted =
+      (await text(html, '[id^="posted_"]')) || (await text(html, '[id^="postedpop_"]'));
+    const length = (await select(html, "div"))
+      .map((node) => /^([\d,]+)\s+pages?$/i.exec(node.text.trim()))
+      .find((match) => match && Number.isSafeInteger(Number(match[1].replace(/,/g, ""))));
+    const pages = length ? Number(length[1].replace(/,/g, "")) + "P" : null;
+    result.footer = [posted, pages].filter(Boolean).join(" | ") || null;
+  }
   const stars = await rating(html);
   if (stars) result.rating = stars;
   if (detail) {
