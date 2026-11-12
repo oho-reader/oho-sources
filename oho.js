@@ -37,8 +37,8 @@
  * @property {string} title Nonempty.
  * @property {string | null} [subtitle] No automatic author fallback.
  * @property {string[] | null} [listSubtitleTagGroups] Ordered groups replace list subtitle and hide those tags; [] hides it, null restores default.
- * @property {string | null} [footer] Plain list text; library pages use their own footer.
- * @property {{text: string, tagGroup?: string} | null} [badge] Nonempty label; hides tagGroup only while shown in source lists.
+ * @property {string | null} [footer] Plain text for source lists and network favorites; local library pages use their own footer.
+ * @property {{text: string, tagGroup?: string} | null} [badge] Nonempty label; hides tagGroup only while shown in source lists or network favorites.
  * @property {number | null} [commentCount] Nonnegative integer; replaces the comment button label with the count, including zero. Omit/null when unknown.
  * @property {{value: number, max: number, count?: number} | null} [rating] 0 <= value <= max, max > 0; count is a nonnegative integer.
  * @property {ReadingMode | null} [readingMode] Override requires matching hooks.
