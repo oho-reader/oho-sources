@@ -20,33 +20,83 @@
 /** @typedef {'chapters' | 'gallery'} ReadingMode */
 
 /**
- * @typedef {Object} Tag
- * @property {string} kind Semantic kind, e.g. author/genre/category/metadata. Use metadata for page/chapter counts, dates, uploaders, statistics, and file information.
- * @property {string} name Raw display text; nonempty.
- * @property {string} [group] Display group; order follows first appearance, independent of kind.
- * @property {string} [searchQuery] Complete website query; requires search. Exclusive with listTarget.
- * @property {Target} [listTarget] Requires getList. Metadata tags allow neither navigation field.
- * @property {{namespace: string, name: string}} [translation] Original EhTag identity, never translated text.
+ * A source-owned class of values, identified by a stable ID such as authors/pages, never by label.
+ * label is display text only. type selects a host renderer, not website-specific semantics.
+ * action applies to ALL items in this field; split fields if values need different actions.
+ * role:author enables author export/sorting only; it does not choose placement or navigation.
+ * @typedef {{label: string, type: 'text' | 'rating', action: 'none' | 'search' | 'list', role?: 'author'}} DisplayField
  */
-
 /**
- * List responses own their snapshots; details never overwrite lists.
- * Optional detail fields: omission preserves previous input; null clears it.
+ * Slots contain ordered field IDs. Omitted slots are empty; unknown/duplicate IDs are errors.
+ * subtitle joins text above tags; tags renders pills; stats joins text below content;
+ * badge renders a corner label; rating renders stars. App owns styles, separators and truncation.
+ * Library scenes replace stats/badge with app data, e.g. saved date/source name;
+ * they keep the same declared subtitle/tags/rating. Do not declare App scenes in a source.
+ * @typedef {{subtitle?: string[], tags?: string[], stats?: string[], badge?: string[], rating?: string[]}} DisplayListPlan
+ */
+/**
+ * JSON declaration, retained after source removal. IDs are stable source-owned keys, not labels.
+ * Each field occurs at most once across list slots. Badge and rating slots each have at most one field.
+ * Rating slot references rating fields only; other slots reference text fields.
+ * detail orders labeled information fields; it is independent from list slots.
+ * Capabilities MUST list exactly the implemented comic-returning hooks and the field IDs each
+ * hook MAY observe. Unsupported fields MUST report unavailable, even if a fallback/cache has them.
+ * Each endpoint variant may provide fewer values. Verify actual responses; fixtures are not evidence
+ * of endpoint availability. Related uses getList capabilities if present, otherwise getComic.
+ * A field can be available in an API response without being placed in that response's list slots.
+ * Declarations are persisted separately from content; source removal retains the last valid plan.
+ * Updating a plan reprojects saved values without executing source code or accessing its database.
+ * @typedef {{fields: {[id: string]: DisplayField}, list: DisplayListPlan, detail: string[], capabilities: {getComic: string[], getHome?: string[], search?: string[], getList?: string[], getFavoriteComics?: string[]}}} Display
+ */
+/** @typedef {{text: string, translation?: {namespace: string, name: string}, query?: string, target?: Target}} DisplayTextItem */
+/** @typedef {{value: number, max: number, count?: number}} DisplayRatingItem */
+/**
+ * Exactly one state. Value items are nonempty. Text is nonblank; rating has exactly one item,
+ * finite 0 <= value <= max, max > 0 and optional nonnegative integer count.
+ * Search requires query only; list requires opaque target only; none permits neither.
+ * Rating action is always none. Items never contain action/kind/group.
+ * unavailable: this request did not obtain the value; preserve saved content, show nothing in this
+ * response. reason distinguishes an unsupported endpoint, work not requested, and an absent property.
+ * empty: this response AUTHORITATIVELY confirms absence; clear saved content. It is not a placeholder
+ * for missing/null/malformed website properties. Only use it after verifying the endpoint's semantics.
+ * value: replace the WHOLE field, including collections, never append items. Zero is a valid value.
+ * Malformed typed input must fail or remain unknown, never become an implicit clear.
+ * Every registered ID must choose a state explicitly; omitted IDs, extra IDs and bare null are errors.
+ * @typedef {{state: 'unavailable', reason: 'notProvidedByEndpoint' | 'notRequested' | 'absentInResponse'} | {state: 'empty'} | {state: 'value', items: (DisplayTextItem | DisplayRatingItem)[]}} DisplayValue
+ */
+/**
+ * Every response owns a complete display snapshot, independent from saved content.
+ * Source JS formats each text item before returning, including dates, units and website vocabulary.
+ * The App removes unavailable/empty fields, joins available items, and hides empty slots and spacing.
+ * Text is already formatted when persisted: changing a formatter needs a new request to update it.
+ *
+ * Successful NEW observations update shared saved content per field. unavailable never advances
+ * its request clock; an older request cannot overwrite a newer observation of the same field.
+ * Rendering, source import, cache reads and request failures do not observe or clear content.
+ * Online search/list/home/network favorites/related render ONLY their own response or its list cache,
+ * never enrich it from saved details. Local favorites/history/read-later read shared saved content.
+ * Example: detail obtains 42 pages -> search lacks pages -> saved pages stay 42, search shows none;
+ * a later detail obtains 45 -> saved pages become 45. No extra detail requests to fill list rows.
+ *
+ * Source declarations determine placement, not database access: sources never read the App database.
+ * The App resolves declarations against snapshots and composes its own dates/progress/source names.
+ * List row taps open the comic; detail items execute their declared action. For search, query is
+ * passed unchanged to source.search; for list, target JSON is passed unchanged to source.getList.
+ * The App does not interpret target keys or infer actions from authors, labels or translation.
+ * Removed/disabled sources keep their saved text but cannot navigate. Details require a fresh request;
+ * failures are errors, never cached-success fallback. Downloaded reading is available through Local.
+ * No legacy subtitle/tags/footer/badge/rating/listSubtitleTagGroups/listHiddenTagGroups output.
  * @typedef {Object} Comic
  * @property {string} id Stable source-local ID, never a list index.
  * @property {string} title Nonempty.
- * @property {string | null} [subtitle] No automatic author fallback.
- * @property {string[] | null} [listSubtitleTagGroups] Ordered groups replace list subtitle and hide those tags; [] hides it, null restores default.
- * @property {string | null} [footer] Plain text for source lists and network favorites; local library pages use their own footer.
- * @property {{text: string, tagGroup?: string} | null} [badge] Nonempty label; hides tagGroup only while shown in source lists or network favorites.
- * @property {number | null} [commentCount] Nonnegative integer; replaces the comment button label with the count, including zero. Omit/null when unknown.
- * @property {{value: number, max: number, count?: number} | null} [rating] 0 <= value <= max, max > 0; count is a nonnegative integer.
+ * @property {{[id: string]: DisplayValue}} fields EXACTLY every declared field ID, no omissions/extra keys/null.
+ * @property {boolean} [observed] Defaults true after fresh network work. Source-private list cache reads MUST return false; they cannot update canonical content. getComic must make a fresh request and cannot return false.
+ * @property {number | null} [commentCount] Nonnegative integer including zero; null/omission when unknown.
  * @property {ReadingMode | null} [readingMode] Override requires matching hooks.
  * @property {string | null} [coverUrl] HTTP(S) URL.
- * @property {Tag[] | null} [tags] Metadata is detail-only; all group/tag ordering is preserved. Cached details also supply history/library list tags, so classify metadata even when source lists have no tags.
  * @property {string | null} [description]
  * @property {string | null} [status] Website status text.
- * @property {Comic[] | null} [related] Same-source recommendations.
+ * @property {Comic[] | null} [related] Same-source recommendations, projected using getList capabilities if present.
  * @property {string | null} [addedAt] Favorites only: real server date with timezone.
  */
 
@@ -194,6 +244,7 @@
  * All hooks are optional unless marked required. Omit unsupported features, not just their UI.
  * Both reading modes may coexist; chapter hooks must always be paired.
  * @typedef {Object} Source
+ * @property {Display} display Required declarative field definitions, list/detail plans and hook capabilities.
  * @property {ReadingMode} [readingMode] Default chapters.
  * @property {'ehtag'} [tagSystem] Enables host-managed translation and, with search, tag suggestions.
  * @property {'page' | 'source'} [filterScope] Default page; source shares matching filter keys across search/category/explore, not favorites.

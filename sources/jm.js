@@ -113,7 +113,10 @@ function jmCount(value) {
   return Number.isSafeInteger(count) && count >= 0 ? count : null;
 }
 function jmDisplayCount(value) {
-  return jmCount(value) ?? (typeof value === "string" && value.trim() ? value : null);
+  const count = jmCount(value);
+  if (count !== null) return String(count);
+  // The site also returns already formatted counters such as "1.2万".
+  return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 function jmTotal(total, capacity) {
   const count = jmCount(total);
@@ -448,26 +451,32 @@ async function jmImageHost(refresh = false) {
 function jmCover(host, id) {
   return host + "/media/albums/" + jmId(id) + "_3x4.jpg";
 }
-function jmTags(values, group, kind) {
-  if (values == null) return [];
-  return (Array.isArray(values) ? values : [values])
-    .filter((v) => typeof v === "string" && v.trim())
-    .map((name) => ({ kind, group, name, searchQuery: name }));
+function jmContent(value) {
+  const values = Array.isArray(value) ? value : [value];
+  return displayItems(values.filter(item => typeof item === "string" && item.trim())
+    .map(item => ({text: item.trim(), query: item})));
 }
-function jmComic(data, host) {
+function jmComic(data, host, hook = "getList") {
   jmObject(data);
   const id = jmId(data.id);
+  const values = {author: jmContent(data.author)};
+  if (hook === "getComic") {
+    const timestamp = Number(data.addtime);
+    values.updated = displayText(Number.isFinite(timestamp) && timestamp > 0
+      ? new Date(timestamp * 1000).toISOString().slice(0, 10) : null);
+    values.views = displayText(jmDisplayCount(data.total_views));
+    values.likes = displayText(jmDisplayCount(data.likes));
+    values.content = jmContent(data.tags);
+    values.works = jmContent(data.works);
+    values.characters = jmContent(data.actors);
+  } else {
+    values.categories = displayItems([data.category?.title, data.category_sub?.title]
+      .filter(item => typeof item === "string" && item.trim())
+      .map(item => ({text: item.trim(), query: item})));
+  }
   return {
-    id,
-    title: String(data.name || data.title || "JM" + id),
-    coverUrl: jmCover(host, id),
-    description: String(data.description || ""),
-    listSubtitleTagGroups: ["作者"],
-    tags: [
-      ...jmTags(data.author, "作者", "author"),
-      ...jmTags(data.category && data.category.title, "分类", "genre"),
-      ...jmTags(data.category_sub && data.category_sub.title, "分类", "genre"),
-    ],
+    id, title: String(data.name || data.title || "JM" + id), coverUrl: jmCover(host, id),
+    description: String(data.description || ""), fields: packDisplayFields(hook, values),
   };
 }
 function jmHomeTarget(data) {
@@ -645,7 +654,58 @@ async function jmSetFavorite(comicId, folderId) {
 }
 
 // Source hooks
+
+// Declarative display and source-owned formatting. Missing parsed values are not clears.
+const display = {
+  fields: {
+    author: {label: "作者", type: "text", action: "search", role: "author"},
+    categories: {label: "分类", type: "text", action: "search"},
+    content: {label: "标签", type: "text", action: "search"},
+    works: {label: "作品", type: "text", action: "search"},
+    characters: {label: "角色", type: "text", action: "search"},
+    updated: {label: "更新", type: "text", action: "none"},
+    views: {label: "浏览", type: "text", action: "none"},
+    likes: {label: "点赞", type: "text", action: "none"},
+  },
+  list: {
+    subtitle: ["author"],
+    tags: ["categories", "content", "works", "characters"],
+    stats: ["views", "likes"],
+    badge: [],
+    rating: [],
+  },
+  detail: ["author", "categories", "content", "works", "characters", "updated", "views", "likes"],
+  capabilities: {
+    getHome: ["author", "categories"],
+    search: ["author", "categories"],
+    getList: ["author", "categories"],
+    getComic: ["author", "categories", "content", "works", "characters", "updated", "views", "likes"],
+    getFavoriteComics: ["author", "categories"],
+  },
+};
+function unavailableDisplay() {
+  return {state: "unavailable", reason: "absentInResponse"};
+}
+function displayItems(items) {
+  return items.length ? {state: "value", items} : unavailableDisplay();
+}
+function displayText(value, navigation) {
+  if (typeof value !== "string" || !value.trim()) return unavailableDisplay();
+  return {state: "value", items: [{text: value.trim(), ...navigation}]};
+}
+function packDisplayFields(hook, values) {
+  const fields = {};
+  const supported = display.capabilities[hook];
+  for (const id of Object.keys(display.fields)) {
+    fields[id] = supported.includes(id)
+      ? values[id] || unavailableDisplay()
+      : {state: "unavailable", reason: "notProvidedByEndpoint"};
+  }
+  return fields;
+}
+
 defineSource({
+  display,
   readingMode: "chapters",
   settings: JM_SETTINGS,
   searchFilters: [JM_SORT_FILTER],
@@ -712,7 +772,7 @@ defineSource({
         .map((e, index) => ({
           id: String(e.id == null ? index : e.id) + ":" + index,
           title: String(e.title || "推荐"),
-          comics: jmArray(e.content).map((item) => jmComic(item, host)),
+          comics: jmArray(e.content).map((item) => jmComic(item, host, "getHome")),
           more: jmHomeTarget(e),
         })),
     };
@@ -853,7 +913,7 @@ defineSource({
       ),
     );
     return {
-      items: jmArray(data.content).map((e) => jmComic(e, host)),
+      items: jmArray(data.content).map((e) => jmComic(e, host, "search")),
       totalPages: jmTotal(data.total, 80),
     };
   },
@@ -908,31 +968,9 @@ defineSource({
     const id = jmId(comicId);
     const host = await jmImageHost();
     const data = await jmAlbum(id);
-    const timestamp = Number(data.addtime);
-    const updated =
-      Number.isFinite(timestamp) && timestamp > 0
-        ? new Date(timestamp * 1000).toISOString().slice(0, 10)
-        : null;
-    const infoTags = [
-      ["更新", updated],
-      ["浏览", jmDisplayCount(data.total_views)],
-      ["点赞", jmDisplayCount(data.likes)],
-    ]
-      .filter(([, value]) => value !== null)
-      .map(([group, value]) => ({ kind: "metadata", group, name: String(value) }));
     return {
-      id,
-      title: String(data.name || "JM" + id),
-      coverUrl: jmCover(host, id),
-      description: String(data.description || ""),
-      tags: [
-        ...jmTags(data.author, "作者", "author"),
-        ...jmTags(data.tags, "标签", "genre"),
-        ...jmTags(data.works, "作品", "work"),
-        ...jmTags(data.actors, "角色", "character"),
-        ...infoTags,
-      ],
-      related: jmArray(data.related_list || []).map((e) => jmComic(e, host)),
+      ...jmComic({...data, id}, host, "getComic"),
+      related: jmArray(data.related_list || []).map(item => jmComic(item, host, "getList")),
     };
   },
   async getChapters({ comicId, cursor }) {
@@ -1075,7 +1113,7 @@ defineSource({
       ),
     );
     return {
-      items: jmArray(data.list).map((e) => jmComic(e, host)),
+      items: jmArray(data.list).map((e) => jmComic(e, host, "getFavoriteComics")),
       totalPages: jmTotal(data.total, 20),
     };
   },

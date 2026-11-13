@@ -167,62 +167,39 @@ function archivePath(id, suffix) {
   return "archives/" + id + "/" + suffix;
 }
 
-function toComic(item, config) {
+function toComic(item, config, hook = "getList") {
   if (!item || typeof item !== "object") fail("invalidData", "漫画元数据格式错误。");
   requireComic(item.arcid);
-  const tags = [];
+  const authors = [], teams = [], content = [];
   const rawTags = typeof item.tags === "string" ? item.tags.split(",") : [];
   for (const value of rawTags) {
     const raw = value.trim();
     if (!raw) continue;
     const colon = raw.indexOf(":");
-    const group = colon > 0 ? raw.slice(0, colon).trim().toLowerCase() : null;
-    let namespace = group || "genre";
-    // Normalize semantics without replacing the server's display group.
-    if (namespace === "艺术家" || namespace === "藝術家") namespace = "artist";
-    else if (namespace === "团队" || namespace === "團隊") namespace = "group";
-    const name = colon > 0 ? raw.slice(colon + 1).trim() : raw;
-    if (!name || namespace === "date_added" || namespace === "source" || raw.includes("://"))
-      continue;
-    tags.push({
-      kind: namespace === "artist" ? "author" : namespace,
-      ...(group ? { group } : {}),
-      name,
-      // Quotes enable exact matching; a $ inside them would become literal.
-      searchQuery: '"' + raw + '"',
-    });
+    const namespace = colon > 0 ? raw.slice(0, colon).trim().toLowerCase() : "";
+    const text = colon > 0 ? raw.slice(colon + 1).trim() : raw;
+    if (!text || namespace === "date_added" || namespace === "source" || raw.includes("://")) continue;
+    const destination = ["artist", "艺术家", "藝術家"].includes(namespace) ? authors
+      : ["group", "团队", "團隊"].includes(namespace) ? teams : content;
+    // Exact website namespace/query syntax is opaque to the reader.
+    destination.push({text, query: '"' + raw + '"'});
   }
-  if (Number.isInteger(item.pagecount) && item.pagecount > 0)
-    tags.push({ kind: "metadata", group: "页数", name: String(item.pagecount) });
-  else if (isTank(item.arcid)) tags.push({ kind: "metadata", group: "页数", name: "未知" });
   const extension = isTank(item.arcid) ? "tank" : item.extension;
-  if (typeof extension === "string" && extension.trim())
-    tags.push({ kind: "metadata", group: "文件类型", name: extension.trim() });
-  const listInfo = [];
-  if (Number.isInteger(item.pagecount) && item.pagecount > 0) listInfo.push(item.pagecount + "P");
-  if (typeof extension === "string" && extension.trim()) listInfo.push(extension.trim());
-  const dateTag = rawTags
-    .map((value) => value.trim())
-    .find((value) => /^date_added:\d+$/.test(value));
+  const dateTag = rawTags.map(value => value.trim()).find(value => /^date_added:\d+$/.test(value));
   const added = dateTag ? new Date(Number(dateTag.slice(11)) * 1000) : null;
   const description = typeof item.summary === "string" ? item.summary.trim() : "";
   return {
     id: item.arcid,
-    title:
-      (typeof item.title === "string" && item.title.trim()) ||
-      (typeof item.filename === "string" && item.filename.trim()) ||
-      item.arcid,
-    coverUrl:
-      config.base +
-      "/api/" +
-      (isTank(item.arcid) ? "tankoubons/" : "archives/") +
-      item.arcid +
-      "/thumbnail",
-    tags,
-    listSubtitleTagGroups: ["artist", "艺术家", "藝術家", "group", "团队", "團隊"],
+    title: (typeof item.title === "string" && item.title.trim()) ||
+      (typeof item.filename === "string" && item.filename.trim()) || item.arcid,
+    coverUrl: config.base + "/api/" + (isTank(item.arcid) ? "tankoubons/" : "archives/") + item.arcid + "/thumbnail",
     description: description || null,
-    footer: listInfo.join(" | ") || null,
-    ...(added && Number.isFinite(added.getTime()) ? { addedAt: added.toISOString() } : {}),
+    fields: packDisplayFields(hook, {
+      author: displayItems(authors), team: displayItems(teams), content: displayItems(content),
+      pages: Number.isSafeInteger(item.pagecount) && item.pagecount >= 0 ? displayText(item.pagecount + "P") : unavailableDisplay(),
+      fileType: displayText(extension),
+    }),
+    ...(added && Number.isFinite(added.getTime()) ? {addedAt: added.toISOString()} : {}),
   };
 }
 
@@ -252,7 +229,7 @@ async function loadCategories(config) {
   return items;
 }
 
-async function list(query, page, filters, categoryOverride, websiteDefault = false) {
+async function list(query, page, filters, categoryOverride, websiteDefault = false, hook = "getList") {
   if (!Number.isSafeInteger(page) || page < 1) fail("invalidData", "页码必须为正整数。");
   const config = await connection();
   const sort = filters.sort || "date_added:desc";
@@ -287,7 +264,7 @@ async function list(query, page, filters, categoryOverride, websiteDefault = fal
   ) {
     fail("invalidData", "LANraragi 搜索结果格式错误。");
   }
-  const items = body.data.map((item) => toComic(item, config));
+  const items = body.data.map((item) => toComic(item, config, hook));
   // Offsets describe server slots, not returned metadata. Missing files can
   // shorten a page without changing its position or the declared total.
   return {
@@ -371,7 +348,7 @@ function tankArchives(tank) {
 
 async function metadata(config, comicId) {
   requireComic(comicId);
-  if (!isTank(comicId)) return toComic(await archiveMetadata(config, comicId), config);
+  if (!isTank(comicId)) return toComic(await archiveMetadata(config, comicId), config, "getComic");
   const tank = await tankMetadata(config, comicId, true);
   const archives = tankArchives(tank);
   // /full contains the Tank's own tags and member metadata; there is no
@@ -390,13 +367,14 @@ async function metadata(config, comicId) {
       title: tank.name,
       summary: tank.summary,
       tags: [...tags].join(","),
-      pagecount: archives.reduce(
+      pagecount: archives.every(meta => Number.isSafeInteger(meta.pagecount) && meta.pagecount >= 0) ? archives.reduce(
         (total, meta) =>
           total + (Number.isSafeInteger(meta.pagecount) && meta.pagecount > 0 ? meta.pagecount : 0),
         0,
-      ),
+      ) : undefined,
     },
     config,
+    "getComic",
   );
 }
 
@@ -474,7 +452,54 @@ async function changeMembers(folderId, comicIds, method) {
 }
 
 // Source hooks
+
+// Declarative display and source-owned formatting. Missing parsed values are not clears.
+const display = {
+  fields: {
+    author: {label: "artist", type: "text", action: "search", role: "author"},
+    team: {label: "group", type: "text", action: "search"},
+    content: {label: "Content", type: "text", action: "search"},
+    pages: {label: "页数", type: "text", action: "none"},
+    fileType: {label: "文件类型", type: "text", action: "none"},
+  },
+  list: {
+    subtitle: ["author", "team"],
+    tags: ["content"],
+    stats: ["pages", "fileType"],
+    badge: [],
+    rating: [],
+  },
+  detail: ["author", "team", "content", "pages", "fileType"],
+  capabilities: {
+    search: ["author", "team", "content", "pages", "fileType"],
+    getList: ["author", "team", "content", "pages", "fileType"],
+    getFavoriteComics: ["author", "team", "content", "pages", "fileType"],
+    getComic: ["author", "team", "content", "pages", "fileType"],
+  },
+};
+function unavailableDisplay() {
+  return {state: "unavailable", reason: "absentInResponse"};
+}
+function displayItems(items) {
+  return items.length ? {state: "value", items} : unavailableDisplay();
+}
+function displayText(value, navigation) {
+  if (typeof value !== "string" || !value.trim()) return unavailableDisplay();
+  return {state: "value", items: [{text: value.trim(), ...navigation}]};
+}
+function packDisplayFields(hook, values) {
+  const fields = {};
+  const supported = display.capabilities[hook];
+  for (const id of Object.keys(display.fields)) {
+    fields[id] = supported.includes(id)
+      ? values[id] || unavailableDisplay()
+      : {state: "unavailable", reason: "notProvidedByEndpoint"};
+  }
+  return fields;
+}
+
 defineSource({
+  display,
   readingMode: "chapters",
   settings,
   favorites: { folders: true, create: true },
@@ -494,7 +519,7 @@ defineSource({
   },
 
   async search({ query, page, filters = {} }) {
-    return list(String(query || "").trim(), page, filters);
+    return list(String(query || "").trim(), page, filters, undefined, false, "search");
   },
 
   async getCategories() {
@@ -543,7 +568,7 @@ defineSource({
   async getFavoriteComics({ folderId, page }) {
     if (typeof folderId !== "string" || !folderId.trim())
       fail("invalidData", "无效的收藏文件夹 ID。");
-    return list("", page, {}, folderId, true);
+    return list("", page, {}, folderId, true, "getFavoriteComics");
   },
 
   async getFavoriteStates({ comicIds }) {

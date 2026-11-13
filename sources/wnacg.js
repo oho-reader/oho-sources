@@ -231,7 +231,7 @@ async function wnPages(html) {
   }
   return total;
 }
-async function wnCards(html, base, selector = WN_CARDS) {
+async function wnCards(html, base, hook = "getList", selector = WN_CARDS) {
   const items = [];
   for (const node of await wnSelect(html, selector)) {
     const href = await wnAttr(node.html, "div.pic_box > a", "href");
@@ -242,11 +242,10 @@ async function wnCards(html, base, selector = WN_CARDS) {
     const info = await wnText(node.html, "div.info > div.info_col");
     const count = /[\d,]+\s*張圖片/.exec(info)?.[0].replace(/\s+/g, "");
     const date = /\d{4}-\d{2}-\d{2}/.exec(info)?.[0];
-    const footer = [count, date].filter(Boolean).join("，");
     items.push({
       id,
       title,
-      footer: footer || null,
+      fields: packDisplayFields(hook, {pages: displayText(count), posted: displayText(date)}),
       ...(cover ? { coverUrl: wnMedia(cover, base) } : {}),
     });
   }
@@ -400,7 +399,7 @@ async function wnFavorites(base, folderId, page) {
       id,
       title,
       favoriteId,
-      ...(time ? { subtitle: time } : {}),
+      fields: packDisplayFields("getFavoriteComics", {posted: displayText(time)}),
       ...(cover ? { coverUrl: wnMedia(cover, base) } : {}),
     });
   }
@@ -549,7 +548,56 @@ async function wnLogin() {
 }
 
 // Source hooks
+
+// Declarative display and source-owned formatting. Missing parsed values are not clears.
+const display = {
+  fields: {
+    category: {label: "分類", type: "text", action: "search"},
+    content: {label: "標籤", type: "text", action: "search"},
+    pages: {label: "頁數", type: "text", action: "none"},
+    chapters: {label: "章節", type: "text", action: "none"},
+    uploader: {label: "上傳者", type: "text", action: "none"},
+    posted: {label: "时间", type: "text", action: "none"},
+  },
+  list: {
+    subtitle: [],
+    tags: ["category", "content"],
+    stats: ["pages", "chapters", "posted"],
+    badge: [],
+    rating: [],
+  },
+  detail: ["category", "content", "pages", "chapters", "uploader", "posted"],
+  capabilities: {
+    getHome: ["pages", "posted"],
+    getList: ["pages", "posted"],
+    search: ["pages", "posted"],
+    getComic: ["category", "content", "pages", "chapters", "uploader", "posted"],
+    getFavoriteComics: ["pages", "posted"],
+  },
+};
+function unavailableDisplay() {
+  return {state: "unavailable", reason: "absentInResponse"};
+}
+function displayItems(items) {
+  return items.length ? {state: "value", items} : unavailableDisplay();
+}
+function displayText(value, navigation) {
+  if (typeof value !== "string" || !value.trim()) return unavailableDisplay();
+  return {state: "value", items: [{text: value.trim(), ...navigation}]};
+}
+function packDisplayFields(hook, values) {
+  const fields = {};
+  const supported = display.capabilities[hook];
+  for (const id of Object.keys(display.fields)) {
+    fields[id] = supported.includes(id)
+      ? values[id] || unavailableDisplay()
+      : {state: "unavailable", reason: "notProvidedByEndpoint"};
+  }
+  return fields;
+}
+
 defineSource({
+  display,
   settings: WN_SETTINGS,
   readingMode: "gallery",
   explore: [{ id: "home", title: "首页", target: { kind: "home" } }],
@@ -636,7 +684,7 @@ defineSource({
       sections.push({
         id: path,
         title,
-        comics: await wnCards(blocks[i].html, base, "div.gallary_wrap > ul.cc > li"),
+        comics: await wnCards(blocks[i].html, base, "getHome", "div.gallary_wrap > ul.cc > li"),
         more: { kind: "category", path },
       });
     }
@@ -667,7 +715,7 @@ defineSource({
       base,
       `/search/?q=${encodeURIComponent(query)}&f=_all&s=create_time_DESC&syn=yes&p=${wnPage(page)}`,
     );
-    const items = await wnCards(html, base);
+    const items = await wnCards(html, base, "search");
     const count = (await wnText(html, "p.result > b")).replace(/,/g, "");
     return {
       items,
@@ -681,21 +729,16 @@ defineSource({
     if (!title) throw wnError("invalidData", "漫画详情格式异常");
     const series = !!(await wnFirst(html, "#sr_pub"));
     const labels = await wnSelect(html, "div.asTBcell.uwconn > label");
-    const tags = [];
-    for (const [index, group, kind] of [
-      [1, series ? "章節" : "頁數", "metadata"],
-      [0, "分類", "category"],
-    ]) {
-      const name = labels[index]?.text.split(/[：:]/).slice(1).join("：").trim();
-      if (name)
-        tags.push({ kind, group, name, ...(kind !== "metadata" ? { searchQuery: name } : {}) });
-    }
-    for (const tag of await wnSelect(html, "div.asTBcell.uwconn a.tagshow")) {
-      const name = tag.text.trim();
-      if (name) tags.push({ kind: "genre", group: "標籤", name, searchQuery: name });
-    }
-    const uploader = await wnText(html, "div.asTBcell.uwuinfo > a > p");
-    if (uploader) tags.push({ kind: "metadata", group: "上傳者", name: uploader });
+    const labelText = index => labels[index]?.text.split(/[：:]/).slice(1).join("：").trim();
+    const category = labelText(0);
+    const content = (await wnSelect(html, "div.asTBcell.uwconn a.tagshow"))
+      .map(item => item.text.trim()).filter(Boolean).map(text => ({text, query: text}));
+    const values = {
+      [series ? "chapters" : "pages"]: displayText(labelText(1)),
+      category: displayText(category, category ? {query: category} : undefined),
+      content: displayItems(content),
+      uploader: displayText(await wnText(html, "div.asTBcell.uwuinfo > a > p")),
+    };
     const paragraphs = await wnSelect(html, "div.asTBcell.uwconn > p");
     const description = paragraphs
       .map((node) => node.text.trim())
@@ -708,7 +751,7 @@ defineSource({
       id: wnId(comicId),
       title,
       readingMode: series ? "chapters" : "gallery",
-      tags,
+      fields: packDisplayFields("getComic", values),
       description: description || null,
       ...(cover ? { coverUrl: wnMedia(cover, base) } : {}),
     };

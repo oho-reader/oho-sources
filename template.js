@@ -40,20 +40,96 @@ const filters = [
     options: [{ value: "en", label: "English" }, { value: "ja", label: "Japanese" }] },
 ]; // filters.sort is a string; filters.language is string[], never encoded JSON.
 
-/** @type {Comic} */
-const comic = {
-  id: "demo", title: "Demo comic", subtitle: "Original title",
-  listSubtitleTagGroups: ["Authors"],
-  footer: "174 likes", badge: { text: "English", tagGroup: "Language" },
-  rating: { value: 4.5, max: 5 }, coverUrl: "https://example.org/cover.jpg",
-  tags: [
-    { kind: "author", group: "Authors", name: "Example author", searchQuery: "artist:example" },
-    { kind: "genre", group: "Genres", name: "Adventure", listTarget: { kind: "tag", id: "adventure" } },
-    { kind: "language", group: "Language", name: "english",
-      translation: { namespace: "language", name: "english" }, searchQuery: "language:english" },
-    { kind: "metadata", group: "Updated", name: "2026-01-01" }, // Detail-only, no navigation.
-  ],
-}; // List snapshots are independent. Details: omit to preserve, null to clear.
+/** @type {Display} */
+const display = {
+  fields: {
+    author: {label: "Authors", type: "text", action: "list", role: "author"},
+    genre: {label: "Genres", type: "text", action: "search"},
+    language: {label: "Language", type: "text", action: "search"},
+    team: {label: "Translation team", type: "text", action: "search"},
+    pages: {label: "Pages", type: "text", action: "none"},
+    likes: {label: "Likes", type: "text", action: "none"},
+    updated: {label: "Updated", type: "text", action: "none"},
+    rating: {label: "Rating", type: "rating", action: "none"},
+  },
+  // Placement is independent from availability and action. Author is a subtitle,
+  // not a list pill; team is detail-only; absent stats disappear without gaps.
+  list: {subtitle: ["author"], tags: ["genre"], stats: ["pages", "likes", "updated"], badge: ["language"], rating: ["rating"]},
+  detail: ["author", "team", "genre", "language", "pages", "likes", "updated", "rating"],
+  capabilities: {
+    getComic: ["author", "team", "genre", "language", "pages", "likes", "updated", "rating"],
+    // These endpoints do not provide pages. Never clear saved pages or fetch
+    // details to fill the list; every list response still declares pages unavailable.
+    search: ["author", "genre", "language", "likes"],
+    getList: ["author", "genre", "language", "likes"],
+    getHome: ["author", "genre", "language", "likes"],
+    getFavoriteComics: ["author", "genre", "language", "likes"],
+  },
+};
+
+// Demo fixtures only, NOT evidence of any real website's endpoint capabilities.
+// Replace these with fresh endpoint data. Normalize each endpoint into this shape
+// without inventing values for properties it did not return.
+const demoListData = {
+  authors: ["Example author"], genres: ["Adventure"], language: "english", likes: 0,
+};
+const demoDetailData = {
+  ...demoListData, team: [], pages: 42, updatedAt: "2026-01-01T12:34:00Z",
+  rating: {value: 4.5, max: 5, count: 0},
+};
+
+const unavailable = (reason = "absentInResponse") => ({state: "unavailable", reason});
+const value = items => ({state: "value", items});
+function textItems(raw, format) {
+  if (raw == null) return unavailable(); // Missing/null is unknown, not a clear.
+  if (!Array.isArray(raw) || raw.some(text => typeof text !== "string" || !text.trim()))
+    throw new oho.Error("invalidData", "Expected nonblank text items");
+  // This demo endpoint's complete [] explicitly means no values. Do not copy
+  // this clear rule to an endpoint whose empty array means omitted/partial data.
+  return raw.length ? value(raw.map(text => format(text.trim()))) : {state: "empty"};
+}
+function countItem(raw, suffix) {
+  if (raw == null) return unavailable();
+  if (!Number.isSafeInteger(raw) || raw < 0)
+    throw new oho.Error("invalidData", "Expected a nonnegative integer");
+  return value([{text: String(raw) + suffix}]); // 0 is valid; never use `if (raw)`.
+}
+function dateItem(raw) {
+  if (raw == null) return unavailable();
+  if (typeof raw !== "string" || !/(?:Z|[+-]\d{2}:\d{2})$/.test(raw))
+    throw new oho.Error("invalidData", "Expected a date with a known timezone");
+  const date = new Date(raw);
+  if (!Number.isFinite(date.getTime())) throw new oho.Error("invalidData", "Invalid date");
+  return value([{text: date.toISOString().slice(0, 10)}]); // Source chooses UTC/date-only format.
+}
+
+// All hooks share formatters and the display declaration, not separate layout rules.
+function demoComic(hook, data = hook === "getComic" ? demoDetailData : demoListData) {
+  const formatters = {
+    author: () => textItems(data.authors, text => ({text, target: {kind: "author", name: text}})),
+    genre: () => textItems(data.genres, text => ({text, query: "genre:" + text.toLowerCase()})),
+    team: () => textItems(data.team, text => ({text, query: "team:" + text})),
+    language: () => textItems(data.language == null ? null : [data.language], name => ({
+      text: name === "english" ? "English" : name, query: "language:" + name,
+      translation: {namespace: "language", name}, // Original identity, not translated text.
+    })),
+    pages: () => countItem(data.pages, " P"),
+    likes: () => countItem(data.likes, " likes"),
+    updated: () => dateItem(data.updatedAt),
+    rating: () => data.rating == null ? unavailable() : value([data.rating]),
+  };
+  const fields = {};
+  for (const id of Object.keys(display.fields)) {
+    fields[id] = display.capabilities[hook].includes(id)
+      ? formatters[id]() : unavailable("notProvidedByEndpoint");
+  }
+  // Lists produce "0 likes", not "42 P · 0 likes" just because detail was viewed.
+  // Detail team is empty (known []); list team/pages are unavailable (unsupported).
+  return {id: "demo", title: "Demo comic", coverUrl: "https://example.org/cover.jpg", fields};
+}
+// Source-private LIST cache: return {...snapshot, observed:false}; this must not
+// update shared content. getComic must always make a fresh request and propagate
+// failures. App handles saved content; never access its database from this script.
 
 function requireComic(id) {
   if (id !== "demo") throw new oho.Error("notFound", "Comic not found");
@@ -64,6 +140,7 @@ function readingPages() {
 }
 
 defineSource({
+  display,
   readingMode: "chapters", // Use gallery to read without chapters; keep getGallery instead.
   tagSystem: "ehtag", // Host-managed translation/suggestions; supply only compatible original identities.
   filterScope: "page", // 'source' shares matching filter keys across search/category/explore.
@@ -87,7 +164,7 @@ defineSource({
 
   async getComic({ comicId }) {
     requireComic(comicId);
-    return { ...comic, description: "Replace demo data with website parsing.", status: "ongoing", related: [] };
+    return { ...demoComic("getComic"), description: "Replace demo data with website parsing.", status: "ongoing", related: [] };
   },
 
   // Chapters: ascending finite order across batches, stable unique IDs; empty batch ends pagination.
@@ -140,11 +217,17 @@ defineSource({
   },
 
   async search({ query, filters, ...navigation }) {
-    return { items: navigation.page === 1 && comic.title.toLowerCase().includes(query.toLowerCase()) ? [comic] : [], totalPages: 1 };
+    const input = query.toLowerCase();
+    const matches = "Demo comic".toLowerCase().includes(input) ||
+      ["genre:adventure", "language:english"].includes(input);
+    return { items: navigation.page === 1 && matches ? [demoComic("search")] : [], totalPages: 1 };
   },
 
   async getList({ target, filters, ...navigation }) {
-    return { items: navigation.page === 1 ? [comic] : [], singlePage: true };
+    // The App passes author.target unchanged; only this source interprets it.
+    if (!["latest", "author"].includes(target.kind)) throw new oho.Error("unsupported", "Unknown list");
+    const matches = target.kind === "latest" || target.name === "Example author";
+    return { items: navigation.page === 1 && matches ? [demoComic("getList")] : [], singlePage: true };
     // singlePage is getList-only: declare only when the target is structurally unpaginated.
   },
 
@@ -153,7 +236,7 @@ defineSource({
   },
 
   async getHome({ target }) {
-    return { sections: [{ id: "featured", title: "Featured", comics: [comic], more: { kind: "latest" } }] };
+    return { sections: [{ id: "featured", title: "Featured", comics: [demoComic("getHome")], more: { kind: "latest" } }] };
   },
 
   async getListFilters({ target }) {
@@ -216,7 +299,7 @@ defineSource({
 
   async getFavoriteComics({ folderId, ...navigation }) {
     if (folderId !== "demo") throw new oho.Error("notFound", "Folder not found");
-    return { items: navigation.page === 1 ? [comic] : [], totalPages: 1 };
+    return { items: navigation.page === 1 ? [demoComic("getFavoriteComics")] : [], totalPages: 1 };
   }, // Preserve server order; page-mode favorites require totalPages >= 1.
 
   async getFavoriteStates({ comicIds }) {

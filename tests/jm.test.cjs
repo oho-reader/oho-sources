@@ -1,3 +1,4 @@
+const { validateSource } = require("./display-harness.cjs");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const { readFileSync } = require("node:fs");
@@ -8,7 +9,7 @@ function loadSource(respond) {
   let source;
   const storage = new Map();
   runInNewContext(readFileSync(`${__dirname}/../sources/jm.js`, "utf8"), {
-    defineSource(value) { source = value; },
+    defineSource(value) { source = validateSource(value); },
     oho: {
       Error: class extends Error {
         constructor(code, message) { super(message); this.code = code; }
@@ -43,6 +44,18 @@ function loadSource(respond) {
 }
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
+
+for (const value of [0, 12, "1.2万"]) {
+  test(`detail formats numeric and website counters without losing ${value}`, async () => {
+    const source = loadSource(url => {
+      assert.equal(url.pathname, "/album");
+      return {id: "123", name: "Fixture", total_views: value, likes: value};
+    });
+    const comic = await source.getComic({comicId: "123"});
+    assert.equal(comic.fields.views.items[0].text, String(value));
+    assert.equal(comic.fields.likes.items[0].text, String(value));
+  });
+}
 
 test("home preserves each section's navigation type", async () => {
   const source = loadSource((url) => {

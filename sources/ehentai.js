@@ -320,15 +320,14 @@ function tag(ns, name) {
     "reclass",
   ].includes(ns);
   return {
-    kind: ns === "artist" ? "author" : "genre",
-    group: ns,
-    name,
-    searchQuery: quoted(ns, name),
+    text: ns === "language" ? name.replace(/^[a-z]/, c => c.toUpperCase()) : name,
+    query: quoted(ns, name),
     ...(compatible ? { translation: { namespace: ns, name } } : {}),
   };
 }
-async function tags(html) {
-  const result = [];
+async function fieldsFromTags(html) {
+  const result = {};
+  const ids = {artist: "author", group: "team", character: "characters", language: "language", parody: "parody", female: "female", male: "male", mixed: "mixed", other: "other", cosplayer: "cosplayer", reclass: "reclass", temp: "temp"};
   const seen = new Set();
   for (const n of await select(html, "[title], #taglist a")) {
     let raw = n.attributes.title;
@@ -340,7 +339,10 @@ async function tags(html) {
     const m = /^([a-z]+):(.+)$/.exec(raw);
     if (m && m[2].trim() && !seen.has(raw)) {
       seen.add(raw);
-      result.push(tag(m[1], m[2].trim()));
+      const id = ids[m[1]];
+      if (!id) continue;
+      if (!result[id]) result[id] = {state: "value", items: []};
+      result[id].items.push(tag(m[1], m[2].trim()));
     }
   }
   return result;
@@ -379,22 +381,19 @@ async function parseComic(html, id, detail = false) {
     id,
     title: title || fallback,
     readingMode: "gallery",
-    listSubtitleTagGroups: ["artist", "group"],
-    tags: await tags(html),
+
   };
-  const languages = result.tags.filter(
-    (t) => t.group === "language" && !["translated", "rewrite"].includes(t.name),
+  const fields = await fieldsFromTags(html);
+  const setText = (id, value) => {
+    if (value) fields[id] = {state: "value", items: [{text: value}]};
+  };
+  const languages = (fields.language?.items || []).filter(
+    item => !["translated", "rewrite"].includes(item.translation?.name),
   );
-  result.badge = languages.length
-    ? {
-        text: languages.map((t) => t.name.replace(/^[a-z]/, (c) => c.toUpperCase())).join(" / "),
-        tagGroup: "language",
-      }
-    : null;
   if (cover) result.coverUrl = cover;
   if (detail) {
     const subtitle = await text(html, "#gj");
-    result.subtitle = subtitle && subtitle !== result.title ? subtitle : null;
+    if (subtitle && subtitle !== result.title) setText("originalTitle", subtitle);
   }
   if (!detail) {
     const posted =
@@ -403,32 +402,31 @@ async function parseComic(html, id, detail = false) {
       .map((node) => /^([\d,]+)\s+pages?$/i.exec(node.text.trim()))
       .find((match) => match && Number.isSafeInteger(Number(match[1].replace(/,/g, ""))));
     const pages = length ? Number(length[1].replace(/,/g, "")) + "P" : null;
-    result.footer = [posted, pages].filter(Boolean).join(" | ") || null;
+    setText("posted", posted);
+    setText("pages", pages);
   }
   const stars = await rating(html);
-  if (stars) result.rating = stars;
+  if (stars) fields.rating = {state: "value", items: [stars]};
   if (detail) {
     const category = await text(html, "#gdc .cs, #gdc .cn");
-    if (category) result.tags.push({ kind: "category", group: "分类", name: category });
-    const uploader = await text(html, "#gdn a");
-    if (uploader)
-      result.tags.push({
-        kind: "metadata",
-        group: "上传者",
-        name: uploader,
-      });
-    const groups = { posted: "时间", length: "页数", favorited: "收藏" };
+    setText("category", category);
+    setText("uploader", await text(html, "#gdn a"));
+    const ids = {posted: "posted", length: "pages", favorited: "favorites"};
     for (const row of await select(html, "#gdd tr")) {
       const label = (await text(row.html, ".gdt1")).replace(/:$/, "").toLowerCase();
       const value = await text(row.html, ".gdt2");
       if (!value) continue;
-      const group =
-        groups[label] || (label === "language" && !languages.length ? "language" : null);
-      if (group)
-        result.tags.push({ kind: group === "language" ? "genre" : "metadata", group, name: value });
+      const id = ids[label];
+      if (id === "pages") {
+        const count = /^([\d,]+)\s+pages?$/i.exec(value);
+        if (count) setText(id, count[1].replace(/,/g, "") + "P");
+      } else if (id) setText(id, value);
+      else if (label === "language" && !languages.length)
+        fields.language = {state: "value", items: [tag("language", value)]};
     }
     result.description = null;
   }
+  result.fields = packDisplayFields(detail ? "getComic" : "getList", fields);
   return result;
 }
 async function galleryHtml(comicId, base) {
@@ -1101,7 +1099,241 @@ async function login(web, values = {}) {
   }
 }
 // Source hooks
+
+// Declarative display and source-owned formatting. Missing parsed values are not clears.
+const display = {
+  "fields": {
+    "author": {
+      "label": "artist",
+      "type": "text",
+      "action": "search",
+      "role": "author"
+    },
+    "team": {
+      "label": "group",
+      "type": "text",
+      "action": "search"
+    },
+    "language": {
+      "label": "language",
+      "type": "text",
+      "action": "search"
+    },
+    "parody": {
+      "label": "parody",
+      "type": "text",
+      "action": "search"
+    },
+    "characters": {
+      "label": "character",
+      "type": "text",
+      "action": "search"
+    },
+    "female": {
+      "label": "female",
+      "type": "text",
+      "action": "search"
+    },
+    "male": {
+      "label": "male",
+      "type": "text",
+      "action": "search"
+    },
+    "mixed": {
+      "label": "mixed",
+      "type": "text",
+      "action": "search"
+    },
+    "other": {
+      "label": "other",
+      "type": "text",
+      "action": "search"
+    },
+    "cosplayer": {
+      "label": "cosplayer",
+      "type": "text",
+      "action": "search"
+    },
+    "reclass": {
+      "label": "reclass",
+      "type": "text",
+      "action": "search"
+    },
+    "temp": {
+      "label": "temp",
+      "type": "text",
+      "action": "search"
+    },
+    "category": {
+      "label": "分类",
+      "type": "text",
+      "action": "none"
+    },
+    "uploader": {
+      "label": "上传者",
+      "type": "text",
+      "action": "none"
+    },
+    "posted": {
+      "label": "时间",
+      "type": "text",
+      "action": "none"
+    },
+    "pages": {
+      "label": "页数",
+      "type": "text",
+      "action": "none"
+    },
+    "favorites": {
+      "label": "收藏",
+      "type": "text",
+      "action": "none"
+    },
+    "rating": {
+      "label": "Rating",
+      "type": "rating",
+      "action": "none"
+    },
+    "originalTitle": {
+      "label": "Original title",
+      "type": "text",
+      "action": "none"
+    }
+  },
+  "list": {
+    "subtitle": [
+      "author",
+      "team"
+    ],
+    "tags": [
+      "parody",
+      "characters",
+      "female",
+      "male",
+      "mixed",
+      "other",
+      "cosplayer",
+      "reclass",
+      "temp",
+      "category"
+    ],
+    "stats": [
+      "posted",
+      "pages"
+    ],
+    "badge": [
+      "language"
+    ],
+    "rating": [
+      "rating"
+    ]
+  },
+  "detail": [
+    "originalTitle",
+    "author",
+    "team",
+    "language",
+    "parody",
+    "characters",
+    "female",
+    "male",
+    "mixed",
+    "other",
+    "cosplayer",
+    "reclass",
+    "temp",
+    "category",
+    "uploader",
+    "posted",
+    "pages",
+    "favorites",
+    "rating"
+  ],
+  "capabilities": {
+    "search": [
+      "author",
+      "team",
+      "language",
+      "parody",
+      "characters",
+      "female",
+      "male",
+      "mixed",
+      "other",
+      "cosplayer",
+      "reclass",
+      "temp",
+      "posted",
+      "pages",
+      "rating"
+    ],
+    "getList": [
+      "author",
+      "team",
+      "language",
+      "parody",
+      "characters",
+      "female",
+      "male",
+      "mixed",
+      "other",
+      "cosplayer",
+      "reclass",
+      "temp",
+      "posted",
+      "pages",
+      "rating"
+    ],
+    "getComic": [
+      "author",
+      "team",
+      "language",
+      "parody",
+      "characters",
+      "female",
+      "male",
+      "mixed",
+      "other",
+      "cosplayer",
+      "reclass",
+      "temp",
+      "category",
+      "uploader",
+      "posted",
+      "pages",
+      "favorites",
+      "rating",
+      "originalTitle"
+    ],
+    "getFavoriteComics": [
+      "author",
+      "team",
+      "language",
+      "parody",
+      "characters",
+      "female",
+      "male",
+      "mixed",
+      "other",
+      "cosplayer",
+      "reclass",
+      "temp",
+      "posted",
+      "pages",
+      "rating"
+    ]
+  }
+};
+function packDisplayFields(hook, values) {
+  const allowed = display.capabilities[hook];
+  return Object.fromEntries(Object.keys(display.fields).map(id => [id,
+    allowed.includes(id)
+      ? values[id] || {state: "unavailable", reason: "absentInResponse"}
+      : {state: "unavailable", reason: "notProvidedByEndpoint"},
+  ]));
+}
 defineSource({
+  display,
   readingMode: "gallery",
   tagSystem: "ehtag",
   filterScope: "source",

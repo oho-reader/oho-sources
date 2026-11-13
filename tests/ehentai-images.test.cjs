@@ -1,3 +1,4 @@
+const { validateSource } = require("./display-harness.cjs");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
@@ -8,7 +9,7 @@ function imageFixture(url, mpv = false, count = null) {
   const calls = [];
   runInNewContext(readFileSync(`${__dirname}/../sources/ehentai.js`, "utf8"), {
     defineSource(value) {
-      source = value;
+      source = validateSource(value);
     },
     oho: {
       Error: class extends Error {

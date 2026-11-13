@@ -1,3 +1,4 @@
+const { validateSource } = require("./display-harness.cjs");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
@@ -7,7 +8,7 @@ function loadSource(series, thumbnails = null, host = {}) {
   let source;
   runInNewContext(readFileSync(`${__dirname}/../sources/wnacg.js`, "utf8"), {
     defineSource(value) {
-      source = value;
+      source = validateSource(value);
     },
     oho: {
       Error: class extends Error {
@@ -242,7 +243,7 @@ test("WNACG can return an empty thumbnail list", async () => {
 });
 
 for (const series of [false, true]) {
-  test(`WNACG ${series ? "chapter" : "page"} counts stay out of cached list tags`, async () => {
+  test(`WNACG ${series ? "chapter" : "page"} counts have informational fields independent of content`, async () => {
     const source = loadSource(series);
     const list = await source.getList({
       target: { kind: "category", path: "/albums.html" },
@@ -252,25 +253,13 @@ for (const series of [false, true]) {
     assert.equal(list.items[0].tags, undefined);
 
     const detail = await source.getComic({ comicId: "1" });
-    const count = detail.tags.find(
-      (tag) => tag.group === (series ? "章節" : "頁數"),
-    );
-    assert.equal(count.name, "42");
-    assert.equal(count.kind, "metadata");
-    assert.equal(count.searchQuery, undefined);
-    assert.equal(count.listTarget, undefined);
-    assert.equal(
-      detail.tags.find((tag) => tag.group === "上傳者").kind,
-      "metadata",
-    );
-
-    // History and library lists project tags from persisted details, not source list responses.
+    const count = detail.fields[series ? "chapters" : "pages"];
+    assert.equal(count.items[0].text, "42");
+    assert.equal(count.items[0].query, undefined);
+    assert.equal(count.items[0].target, undefined);
+    assert.equal(detail.fields.uploader.state, "value");
     const cached = JSON.parse(JSON.stringify(detail));
-    const visible = cached.tags.filter((tag) => tag.kind !== "metadata");
-    assert.deepEqual(
-      visible.map((tag) => tag.name),
-      ["同人誌", "Sample genre"],
-    );
+    assert.deepEqual(["category", "content"].flatMap(id => cached.fields[id].items.map(item => item.text)), ["同人誌", "Sample genre"]);
   });
 }
 

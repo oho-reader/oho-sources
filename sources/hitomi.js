@@ -537,30 +537,23 @@ function tag(namespace, name) {
     male: "male",
     tag: "other",
   };
-  const groups = {
-    type: "type",
-    group: "groups",
-    artist: "artists",
-    language: "language",
-    series: "series",
-    character: "characters",
-    female: "females",
-    male: "males",
-    tag: "others",
-  };
   return {
-    kind: namespace === "artist" ? "author" : namespace === "type" ? "category" : "genre",
-    group: groups[namespace],
-    name,
-    searchQuery: namespace + ":" + name.replace(/ /g, "_"),
+    text: namespace === "language" ? name.replace(/^[a-z]/, c => c.toUpperCase()) : name,
+    query: namespace + ":" + name.replace(/ /g, "_"),
     translation: { namespace: identities[namespace], name },
   };
 }
-function detailTags(data) {
-  const result = [];
+function addTag(fields, namespace, name) {
+  if (typeof name !== "string" || !name.trim()) return;
+  const id = {type: "category", group: "team", artist: "author", language: "language", series: "series", character: "characters", female: "female", male: "male", tag: "content"}[namespace];
+  if (!id) return;
+  if (!fields[id]) fields[id] = {state: "value", items: []};
+  fields[id].items.push(tag(namespace, name.trim()));
+}
+function detailFields(data) {
+  const result = {};
   const add = (namespace, values) => {
-    for (const value of values)
-      if (typeof value === "string" && value) result.push(tag(namespace, value));
+    for (const value of values) addTag(result, namespace, value);
   };
   add("type", [data.type]);
   add(
@@ -587,10 +580,11 @@ function detailTags(data) {
   }
   return result;
 }
-async function gallery(comicId) {
+async function gallery(comicId, fresh = false) {
   const id = idOf(comicId);
   let cached = galleryCache.get(id);
-  if (!cached || Date.now() - cached.time > 60000) {
+  const observed = fresh || !cached || Date.now() - cached.time > 60000;
+  if (observed) {
     const promise = (async () => {
       const response = await request("galleries/" + id + ".js");
       if (response.status === 404) fail("漫画不存在", "notFound");
@@ -621,26 +615,23 @@ async function gallery(comicId) {
       if (galleryCache.get(id) === cached) galleryCache.delete(id);
     });
   }
-  return cached.promise;
+  return {...await cached.promise, _observed: observed};
 }
-function detailSummary(data) {
-  const tags = detailTags(data);
+function detailSummary(data, hook = "getList") {
+  const values = detailFields(data);
+  if (hook === "getComic") {
+    values.pages = {state: "value", items: [{text: data.files.length + "P"}]};
+    if (data.date) values.uploaded = {state: "value", items: [{text: dateText(data.date)}]};
+  }
   return {
+    observed: data._observed,
     id: idOf(data.id),
     title: data.title,
-    subtitle: (data.artists || []).map((n) => n.artist).join(" "),
+
     coverUrl: data.files.length ? thumbnail(data.files[0].hash, true) : null,
-    listSubtitleTagGroups: ["artists", "groups"],
-    tags,
+
+    fields: packDisplayFields(hook, values),
     description: null,
-    ...(data.language
-      ? {
-          badge: {
-            text: data.language.replace(/^[a-z]/, (c) => c.toUpperCase()),
-            tagGroup: "language",
-          },
-        }
-      : {}),
   };
 }
 async function select(html, css) {
@@ -662,14 +653,15 @@ async function summary(gid) {
   const title = titles[0];
   if (!title || !new RegExp("-" + id + "\\.html$").test(title.attributes.href || ""))
     fail("列表漫画身份不匹配");
-  const tags = artists.map((a) => tag("artist", a.text.trim()));
+  const fields = {};
+  for (const artist of artists) addTag(fields, "artist", artist.text);
   let language = "";
   for (const row of rows) {
     const cells = await select(row.html, "td, th");
     if (cells.length < 2) continue;
     const key = cells[0].text.trim().toLowerCase().replace(/:$/, "");
     if (key === "series")
-      for (const a of await select(cells[1].html, "a")) tags.push(tag("series", a.text.trim()));
+      for (const a of await select(cells[1].html, "a")) addTag(fields, "series", a.text);
     if (key === "language") {
       const a = (await select(cells[1].html, "a"))[0];
       language = /\/index-([\w]+)\.html/.exec(a?.attributes.href || "")?.[1] || "";
@@ -685,8 +677,9 @@ async function summary(gid) {
       name = name.slice(0, -2);
       ns = "male";
     }
-    if (name) tags.push(tag(ns, name));
+    if (name) addTag(fields, ns, name);
   }
+  if (language) addTag(fields, "language", language);
   const hash = images
     .map(
       (img) =>
@@ -696,19 +689,11 @@ async function summary(gid) {
   return {
     id,
     title: title.text.trim(),
-    subtitle: artists.map((a) => a.text.trim()).join(" "),
+
     coverUrl: hash ? thumbnail(hash, true) : null,
-    listSubtitleTagGroups: ["artists", "groups"],
-    tags,
+
+    fields: packDisplayFields("getList", fields),
     description: null,
-    ...(language
-      ? {
-          badge: {
-            text: language.replace(/^[a-z]/, (c) => c.toUpperCase()),
-            tagGroup: "language",
-          },
-        }
-      : {}),
   };
 }
 async function summaries(ids) {
@@ -759,7 +744,150 @@ async function imageRouting() {
   return routingLoad;
 }
 // Source hooks
+
+// Declarative display and source-owned formatting. Missing parsed values are not clears.
+const display = {
+  "fields": {
+    "author": {
+      "label": "artists",
+      "type": "text",
+      "action": "search",
+      "role": "author"
+    },
+    "team": {
+      "label": "groups",
+      "type": "text",
+      "action": "search"
+    },
+    "category": {
+      "label": "type",
+      "type": "text",
+      "action": "search"
+    },
+    "language": {
+      "label": "language",
+      "type": "text",
+      "action": "search"
+    },
+    "series": {
+      "label": "series",
+      "type": "text",
+      "action": "search"
+    },
+    "characters": {
+      "label": "characters",
+      "type": "text",
+      "action": "search"
+    },
+    "female": {
+      "label": "females",
+      "type": "text",
+      "action": "search"
+    },
+    "male": {
+      "label": "males",
+      "type": "text",
+      "action": "search"
+    },
+    "content": {
+      "label": "others",
+      "type": "text",
+      "action": "search"
+    },
+    "pages": {
+      "label": "页数",
+      "type": "text",
+      "action": "none"
+    },
+    "uploaded": {
+      "label": "上传时间",
+      "type": "text",
+      "action": "none"
+    }
+  },
+  "list": {
+    "subtitle": [
+      "author",
+      "team"
+    ],
+    "tags": [
+      "category",
+      "series",
+      "characters",
+      "female",
+      "male",
+      "content"
+    ],
+    "stats": [
+      "pages",
+      "uploaded"
+    ],
+    "badge": [
+      "language"
+    ],
+    "rating": []
+  },
+  "detail": [
+    "author",
+    "team",
+    "category",
+    "language",
+    "series",
+    "characters",
+    "female",
+    "male",
+    "content",
+    "pages",
+    "uploaded"
+  ],
+  "capabilities": {
+    "search": [
+      "author",
+      "team",
+      "category",
+      "language",
+      "series",
+      "characters",
+      "female",
+      "male",
+      "content"
+    ],
+    "getList": [
+      "author",
+      "team",
+      "category",
+      "language",
+      "series",
+      "characters",
+      "female",
+      "male",
+      "content"
+    ],
+    "getComic": [
+      "author",
+      "team",
+      "category",
+      "language",
+      "series",
+      "characters",
+      "female",
+      "male",
+      "content",
+      "pages",
+      "uploaded"
+    ]
+  }
+};
+function packDisplayFields(hook, values) {
+  const allowed = display.capabilities[hook];
+  return Object.fromEntries(Object.keys(display.fields).map(id => [id,
+    allowed.includes(id)
+      ? values[id] || {state: "unavailable", reason: "absentInResponse"}
+      : {state: "unavailable", reason: "notProvidedByEndpoint"},
+  ]));
+}
 defineSource({
+  display,
   readingMode: "gallery",
   tagSystem: "ehtag",
   searchFilters: [sortFilter],
@@ -837,26 +965,13 @@ defineSource({
     fail("未知列表", "unsupported");
   },
   async getComic({ comicId }) {
-    const data = await gallery(comicId),
-      result = detailSummary(data);
+    const data = await gallery(comicId, true),
+      result = detailSummary(data, "getComic");
     const related = [...new Set((data.related || []).map(idOf))]
       .filter((id) => id !== String(data.id))
       .slice(0, 25);
     return {
       ...result,
-      tags: [
-        ...result.tags,
-        ...(data.files.length
-          ? [
-              {
-                kind: "metadata",
-                group: "页数",
-                name: String(data.files.length),
-              },
-            ]
-          : []),
-        ...(data.date ? [{ kind: "metadata", group: "上传时间", name: dateText(data.date) }] : []),
-      ],
       related: await summaries(related),
     };
   },

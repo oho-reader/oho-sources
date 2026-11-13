@@ -1,3 +1,4 @@
+const { validateSource } = require("./display-harness.cjs");
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
@@ -13,7 +14,7 @@ function setup({ authenticated = true, browserError = null, cookies, finalUrl = 
   const windows = [];
   let clears = 0;
   runInNewContext(readFileSync(`${__dirname}/../sources/wnacg.js`, 'utf8'), {
-    defineSource(value) { source = value; },
+    defineSource(value) { source = validateSource(value); },
     oho: {
       Error: class extends Error { constructor(code, message) { super(message); this.code = code; } },
       settings: { async get(key) { return key === 'domain0' ? currentBase : null; } },

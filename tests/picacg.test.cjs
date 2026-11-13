@@ -1,3 +1,4 @@
+const { validateSource } = require("./display-harness.cjs");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
@@ -9,7 +10,7 @@ function loadSource(respond) {
   const requests = [];
   runInNewContext(readFileSync(`${__dirname}/../sources/picacg.js`, "utf8"), {
     defineSource(value) {
-      source = value;
+      source = validateSource(value);
     },
     oho: {
       Error: class extends Error {
@@ -67,38 +68,68 @@ function comic(overrides = {}) {
 }
 
 for (const count of [0, 17, undefined, -1, "12", 1.5]) {
-  test(`detail exposes validated comment count (${count}) without metadata tag`, async () => {
+  test(`detail exposes validated comment count (${count}) without a display metadata field`, async () => {
     const { source } = loadSource(({ url }) => url.endsWith("/recommendation")
       ? { comics: [comic({ commentsCount: count })] }
       : { comic: comic({ commentsCount: count, _creator: { name: "Uploader" } }) });
     const result = JSON.parse(JSON.stringify(await source.getComic({ comicId })));
     assert.equal(result.commentCount, Number.isSafeInteger(count) && count >= 0 ? count : null);
     assert.equal(result.related[0].commentCount, result.commentCount);
-    assert.ok(!result.tags.some((tag) => tag.group === "评论"));
-    const metadata = result.tags.filter((tag) => tag.kind === "metadata");
-    assert.ok(metadata.some((tag) => tag.group === "页数" && tag.name === "42"));
-    for (const tag of metadata) {
-      assert.equal(tag.searchQuery, undefined);
-      assert.equal(tag.listTarget, undefined);
+    assert.equal(result.tags, undefined);
+    assert.equal(result.fields.pages.items[0].text, "42P");
+    for (const id of ["pages", "likes", "uploader"]) {
+      assert.equal(result.fields[id].state, "value");
+      assert.equal(result.fields[id].items[0].query, undefined);
+      assert.equal(result.fields[id].items[0].target, undefined);
     }
-    assert.deepEqual(result.tags.filter((tag) => tag.kind !== "metadata").map((tag) => tag.name),
+    assert.deepEqual(["author", "categories", "content"].flatMap(id => result.fields[id].items.map(item => item.text)),
       ["Fixture author", "Category", "Content tag"]);
   });
 }
 
-test("all list builders include page counts without detail requests", async () => {
-  const { source, requests } = loadSource(() => ({ comics: { pages: 1, docs: [comic()] } }));
+test("list builders expose stats without detail requests; search cannot obtain pages", async () => {
+  const { source, requests } = loadSource(({url}) => ({ comics: { pages: 1, docs: [comic(url.includes("advanced-search") ? {pagesCount: undefined} : {})] } }));
   const results = [
     await source.getList({ target: { kind: "latest" }, page: 1 }),
     await source.search({ query: "fixture", page: 1 }),
     await source.getFavoriteComics({ folderId: "favorites", page: 1 }),
   ];
-  for (const result of results) assert.equal(result.items[0].footer, "42P | 12 likes");
+  for (const [index, result] of results.entries()) {
+    assert.equal(result.items[0].fields.pages.state, index === 1 ? "unavailable" : "value");
+    if (index !== 1) assert.equal(result.items[0].fields.pages.items[0].text, "42P");
+    assert.equal(result.items[0].fields.likes.items[0].text, "12 likes");
+  }
   assert.equal(requests.length, 3);
   const unpaged = loadSource(() => ({ comics: [comic()] }));
   for (const target of [{ kind: "random" }, { kind: "ranking", period: "H24" }]) {
     const result = await unpaged.source.getList({ target, page: 1 });
-    assert.equal(result.items[0].footer, "42P | 12 likes");
+    assert.equal(result.items[0].fields.pages.items[0].text, "42P");
+  }
+});
+
+test("translation team is detail-only and authors have subtitle placement", async () => {
+  const fixture = comic({ chineseTeam: "Fixture team" });
+  const { source } = loadSource(({ url }) => {
+    if (url.endsWith("/recommendation") || url.endsWith("/random") || url.includes("/leaderboard"))
+      return { comics: [fixture] };
+    if (url.endsWith("/" + comicId)) return { comic: fixture };
+    return { comics: { pages: 1, docs: [url.includes("advanced-search") ? {...fixture, pagesCount: undefined} : fixture] } };
+  });
+  const detail = JSON.parse(JSON.stringify(await source.getComic({ comicId })));
+  assert.deepEqual(detail.fields.team, {state: "value", items: [{text: "Fixture team", query: "Fixture team"}]});
+  assert.deepEqual(Array.from(source.display.list.subtitle), ["author"]);
+  assert.equal(source.display.fields.author.role, "author");
+  assert.ok(source.display.detail.includes("team"));
+  assert.ok(!Object.values(source.display.list).flat().includes("team"));
+  const snapshots = [...detail.related];
+  for (const target of [{kind: "latest"}, {kind: "random"}, {kind: "ranking", period: "H24"}])
+    snapshots.push(...(await source.getList({target, page: 1})).items);
+  snapshots.push(...(await source.search({query: "fixture", page: 1})).items);
+  snapshots.push(...(await source.getFavoriteComics({folderId: "favorites", page: 1})).items);
+  for (const snapshot of JSON.parse(JSON.stringify(snapshots))) {
+    assert.equal(snapshot.fields.team.state, "unavailable");
+    assert.deepEqual(snapshot.fields.author.items[0].target, {kind: "category", param: "a", name: "Fixture author"});
+    assert.deepEqual(["categories", "content"].flatMap(id => snapshot.fields[id].items.map(item => item.text)), ["Category", "Content tag"]);
   }
 });
 
@@ -161,3 +192,51 @@ test("chapter directory remains sorted by original episode order", async () => {
     ["2", "7"],
   );
 });
+
+
+test("detail pages then a search endpoint without pages stays response-local", async () => {
+  let pages = 42;
+  const {source} = loadSource(({url}) => {
+    if (url.endsWith("/recommendation")) return {comics: []};
+    if (url.includes("advanced-search")) return {comics: {pages: 1, docs: [comic({pagesCount: undefined})]}};
+    return {comic: comic({pagesCount: pages})};
+  });
+  const detail = await source.getComic({comicId});
+  const search = await source.search({query: "fixture", page: 1});
+  assert.equal(detail.fields.pages.items[0].text, "42P");
+  assert.equal(search.items[0].fields.pages.state, "unavailable");
+  assert.equal(search.items[0].fields.pages.reason, "notProvidedByEndpoint");
+  assert.ok(!Object.prototype.hasOwnProperty.call(search.items[0].fields.pages, "items"));
+  // Canonical ingestion and request-sequence retention are reader-domain responsibilities.
+  pages = 43;
+  assert.equal((await source.getComic({comicId})).fields.pages.items[0].text, "43P");
+  assert.equal(detail.fields.pages.items[0].text, "42P");
+});
+
+for (const value of [0, undefined, null]) {
+  test(`Picacg numeric formatter distinguishes zero and unavailable (${value})`, async () => {
+    const {source} = loadSource(({url}) => url.endsWith("/recommendation") ? {comics: []} : {comic: comic({pagesCount: value, likesCount: value})});
+    const result = await source.getComic({comicId});
+    for (const id of ["pages", "likes"]) assert.equal(result.fields[id].state, value === 0 ? "value" : "unavailable");
+    if (value === 0) {
+      assert.equal(result.fields.pages.items[0].text, "0P");
+      assert.equal(result.fields.likes.items[0].text, "0 likes");
+    }
+  });
+}
+
+test("Picacg explicit empty content is distinct from absent properties", async () => {
+  for (const [properties, state] of [[{author: "", tags: [], categories: [], chineseTeam: ""}, "empty"], [{author: undefined, tags: undefined, categories: undefined}, "unavailable"]]) {
+    const {source} = loadSource(({url}) => url.endsWith("/recommendation") ? {comics: []} : {comic: comic(properties)});
+    const result = await source.getComic({comicId});
+    for (const id of ["author", "categories", "content"]) assert.equal(result.fields[id].state, state);
+    if (state === "empty") assert.deepEqual(JSON.parse(JSON.stringify(result.fields.team)), {state: "empty"});
+  }
+});
+
+for (const properties of [{pagesCount: -1}, {pagesCount: "invalid"}, {likesCount: 1.5}, {author: {}}, {tags: {}}, {categories: [1]}]) {
+  test(`Picacg malformed data fails instead of clearing or hiding a field: ${JSON.stringify(properties)}`, async () => {
+    const {source} = loadSource(({url}) => url.endsWith("/recommendation") ? {comics: []} : {comic: comic(properties)});
+    await assert.rejects(source.getComic({comicId}), {code: "invalidData"});
+  });
+}

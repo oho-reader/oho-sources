@@ -316,33 +316,45 @@ async function picaRead(config, path, body) {
   }
 }
 // Comic snapshots, pagination and chapter directories
-function picaTags(values, group, kind = "genre", param) {
-  return (Array.isArray(values) ? values : [])
-    .filter((v) => picaText(v))
-    .map((name) => ({
-      kind,
-      group,
-      name,
-      ...(param ? { listTarget: { kind: "category", param, name } } : { searchQuery: name }),
-    }));
+function picaDisplayCount(value, suffix) {
+  if (value == null) return unavailableDisplay();
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw picaError("invalidData", "哔咔返回了无效的统计数量");
+  return displayText(String(value) + suffix);
 }
-function picaComic(value) {
+function picaContent(value, param) {
+  if (value == null) return unavailableDisplay();
+  const values = typeof value === "string" ? [value] : value;
+  if (!Array.isArray(values) || values.some(item => typeof item !== "string"))
+    throw picaError("invalidData", "哔咔返回了无效的内容字段");
+  const items = values.filter(item => item.trim()).map(item => {
+    const text = item.trim();
+    return {text, ...(param ? {target: {kind: "category", param, name: text}} : {query: text})};
+  });
+  // Only validated explicit empty strings/collections are authoritative empties.
+  return items.length ? {state: "value", items} : values.every(item => !item.trim()) ? {state: "empty"} : unavailableDisplay();
+}
+function picaComic(value, hook = "getList") {
   const data = picaObject(value);
   const title = picaText(data.title);
   if (!title) throw picaError("invalidData", "哔咔漫画标题缺失");
-  const pages = picaCount(data.pagesCount),
-    likes = picaCount(data.totalLikes ?? data.likesCount);
-  const footer = [pages === null ? null : pages + "P", likes === null ? null : likes + " likes"]
-    .filter((v) => v !== null)
-    .join(" | ");
+  const values = {
+    author: picaContent(data.author, "a"),
+    categories: picaContent(data.categories, "c"),
+    content: picaContent(data.tags),
+    likes: picaDisplayCount(data.totalLikes ?? data.likesCount, " likes"),
+  };
+  if (display.capabilities[hook].includes("pages")) values.pages = picaDisplayCount(data.pagesCount, "P");
+  if (hook === "getComic") {
+    const date = picaText(data.updated_at);
+    values.team = picaContent(data.chineseTeam);
+    values.uploader = displayText(data._creator && data._creator.name);
+    values.updated = displayText(date && /^\d{4}-\d{2}-\d{2}/.test(date) ? date.slice(0, 10) : date);
+  }
   return {
-    id: picaId(data._id),
-    title,
-    subtitle: picaText(data.author),
-    coverUrl: picaMedia(data.thumb),
-    footer: footer || null,
+    id: picaId(data._id), title, coverUrl: picaMedia(data.thumb),
     commentCount: picaCount(data.commentsCount),
-    tags: [...picaTags(data.tags, "标签"), ...picaTags(data.categories, "分类", "category", "c")],
+    fields: packDisplayFields(hook, values),
   };
 }
 function picaSort(filters = {}) {
@@ -470,7 +482,57 @@ function picaComments(value) {
 }
 
 // Source hooks
+
+// Declarative display and source-owned formatting. Missing parsed values are not clears.
+const display = {
+  fields: {
+    author: {label: "作者", type: "text", action: "list", role: "author"},
+    team: {label: "汉化组", type: "text", action: "search"},
+    categories: {label: "分类", type: "text", action: "list"},
+    content: {label: "标签", type: "text", action: "search"},
+    pages: {label: "页数", type: "text", action: "none"},
+    likes: {label: "点赞", type: "text", action: "none"},
+    updated: {label: "更新时间", type: "text", action: "none"},
+    uploader: {label: "上传者", type: "text", action: "none"},
+  },
+  list: {
+    subtitle: ["author"],
+    tags: ["categories", "content"],
+    stats: ["pages", "likes"],
+    badge: [],
+    rating: [],
+  },
+  detail: ["author", "team", "categories", "content", "pages", "likes", "updated", "uploader"],
+  capabilities: {
+    getList: ["author", "categories", "content", "pages", "likes"],
+    search: ["author", "categories", "content", "likes"],
+    getComic: ["author", "team", "categories", "content", "pages", "likes", "updated", "uploader"],
+    getFavoriteComics: ["author", "categories", "content", "pages", "likes"],
+  },
+};
+function unavailableDisplay() {
+  return {state: "unavailable", reason: "absentInResponse"};
+}
+function displayItems(items) {
+  return items.length ? {state: "value", items} : unavailableDisplay();
+}
+function displayText(value, navigation) {
+  if (typeof value !== "string" || !value.trim()) return unavailableDisplay();
+  return {state: "value", items: [{text: value.trim(), ...navigation}]};
+}
+function packDisplayFields(hook, values) {
+  const fields = {};
+  const supported = display.capabilities[hook];
+  for (const id of Object.keys(display.fields)) {
+    fields[id] = supported.includes(id)
+      ? values[id] || unavailableDisplay()
+      : {state: "unavailable", reason: "notProvidedByEndpoint"};
+  }
+  return fields;
+}
+
 defineSource({
+  display,
   readingMode: "chapters",
   settings: PICA_SETTINGS,
   explore: PICA_EXPLORE,
@@ -549,7 +611,7 @@ defineSource({
     if (target.kind === "random") {
       // Each requested page draws a fresh batch; the endpoint has no page parameter.
       return {
-        items: picaArray((await picaRead(config, "comics/random")).comics).map(picaComic),
+        items: picaArray((await picaRead(config, "comics/random")).comics).map(item => picaComic(item, "getList")),
       };
     }
     if (target.kind === "ranking") {
@@ -558,7 +620,7 @@ defineSource({
       if (page > 1) return { items: [], singlePage: true };
       path = "comics/leaderboard?tt=" + target.period + "&ct=VC";
       return {
-        items: picaArray((await picaRead(config, path)).comics).map(picaComic),
+        items: picaArray((await picaRead(config, path)).comics).map(item => picaComic(item, "getList")),
         singlePage: true,
       };
     }
@@ -578,7 +640,7 @@ defineSource({
         picaSort(filters);
     } else throw picaError("unsupported", "未知的哔咔栏目");
     const data = picaPaged((await picaRead(config, path)).comics);
-    return { items: data.docs.map(picaComic), totalPages: data.pages };
+    return { items: data.docs.map(item => picaComic(item, "getList")), totalPages: data.pages };
   },
   async search({ query, page, filters = {} }) {
     picaPage(page);
@@ -591,40 +653,20 @@ defineSource({
         })
       ).comics,
     );
-    return { items: data.docs.map(picaComic), totalPages: data.pages };
+    return { items: data.docs.map(item => picaComic(item, "search")), totalPages: data.pages };
   },
   async getComic({ comicId }) {
     const id = picaId(comicId),
       config = await picaConfig();
     const data = picaObject((await picaRead(config, "comics/" + id)).comic);
-    const comic = picaComic(data);
+    const comic = picaComic(data, "getComic");
     if (comic.id !== id) throw picaError("invalidData", "哔咔漫画编号不匹配");
     const related = picaArray(
       (await picaRead(config, "comics/" + id + "/recommendation")).comics,
-    ).map(picaComic);
-    const date = picaText(data.updated_at);
-    const metadata = [
-      ["上传者", picaText(data._creator && data._creator.name)],
-      ["更新时间", date && /^\d{4}-\d{2}-\d{2}/.test(date) ? date.slice(0, 10) : date],
-      ["页数", picaCount(data.pagesCount)],
-      ["点赞", picaCount(data.likesCount)],
-    ]
-      .filter(([, value]) => value !== null)
-      .map(([group, value]) => ({
-        kind: "metadata",
-        group,
-        name: String(value),
-      }));
+    ).map(item => picaComic(item, "getList"));
     return {
       ...comic,
       description: typeof data.description === "string" ? data.description : null,
-      tags: [
-        ...picaTags(data.author ? [data.author] : [], "作者", "author", "a"),
-        ...picaTags(data.chineseTeam ? [data.chineseTeam] : [], "汉化组"),
-        ...picaTags(data.categories, "分类", "category", "c"),
-        ...picaTags(data.tags, "标签"),
-        ...metadata,
-      ],
       related,
     };
   },
@@ -701,7 +743,7 @@ defineSource({
     const data = picaPaged(
       (await picaRead(config, "users/favourite?page=" + picaPage(page) + "&s=" + sort)).comics,
     );
-    return { items: data.docs.map(picaComic), totalPages: data.pages };
+    return { items: data.docs.map(item => picaComic(item, "getFavoriteComics")), totalPages: data.pages };
   },
   async getFavoriteStates({ comicIds }) {
     if (

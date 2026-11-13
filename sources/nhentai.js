@@ -34,15 +34,6 @@ const languageTags = [
   { id: 12227, name: "english", label: "English" },
   { id: 6346, name: "japanese", label: "日本語" },
 ];
-const groupNames = {
-  language: "语言",
-  artist: "画师",
-  group: "团队",
-  parody: "原作",
-  character: "角色",
-  category: "分类",
-  tag: "标签",
-};
 /** @type {Setting[]} */
 const settings = [
   { key: "apiKey", type: "textfield", label: "API Key", secret: true, default: "" },
@@ -97,7 +88,7 @@ async function comicsFromApi(items) {
   } catch (_) {
     await oho.log("nhentai: optional tag lookup unavailable");
   }
-  return items.map(fromApi);
+  return items.map(item => fromApi(item));
 }
 // Validation and authenticated API requests
 function fail(code, message) {
@@ -273,10 +264,8 @@ function siteTag(raw) {
   const target = { kind: "tag", namespace: ns, name };
   if (Number.isSafeInteger(Number(raw.id)) && Number(raw.id) > 0) target.tagId = Number(raw.id);
   const tag = {
-    kind: ns === "artist" ? "author" : "genre",
-    group: groupNames[ns] || ns,
-    name,
-    listTarget: target,
+    text: ns === "language" ? ({chinese: "中文", english: "English", japanese: "日本語"})[name] || name : name,
+    target,
   };
   if (["language", "artist", "group", "parody", "character"].includes(ns))
     tag.translation = { namespace: ns, name };
@@ -299,7 +288,19 @@ function siteTag(raw) {
   if (ns === "tag") tag.translation = { namespace: "tag", name };
   return tag;
 }
-function fromApi(item) {
+function fieldsFromTags(tags) {
+  const fields = {};
+  const ids = {artist: "author", group: "team", category: "category", language: "language", parody: "series", character: "characters", tag: "content"};
+  for (const raw of tags) {
+    const id = ids[String(raw.type || "tag").toLowerCase()];
+    const item = siteTag(raw);
+    if (!id || !item) continue;
+    if (!fields[id]) fields[id] = {state: "value", items: []};
+    fields[id].items.push(item);
+  }
+  return fields;
+}
+function fromApi(item, hook = "getList") {
   if (!item || typeof item !== "object") fail("invalidData", "无效的漫画数据");
   const id = comicId(item.id);
   const title = item.title && typeof item.title === "object" ? item.title : {};
@@ -316,26 +317,21 @@ function fromApi(item) {
     Array.isArray(item.tags) && item.tags.length
       ? item.tags
       : ids.map((id) => tagDictionary.get(id)).filter(Boolean);
-  const tags = rawTags.map(siteTag).filter(Boolean);
-  for (const language of languageTags)
-    if (
-      ids.includes(language.id) &&
-      !tags.some((tag) => tag.group === "语言" && tag.name === language.name)
-    )
-      tags.push(siteTag({ type: "language", id: language.id, name: language.name }));
-  const language = languageTags.find(
-    (value) =>
-      ids.includes(value.id) ||
-      tags.some((tag) => tag.group === "语言" && tag.name.toLowerCase() === value.name),
-  );
+  const values = fieldsFromTags(rawTags);
+  for (const language of languageTags) {
+    if (ids.includes(language.id) && !rawTags.some(tag => tag.type === "language" && tag.name === language.name)) {
+      if (!values.language) values.language = {state: "value", items: []};
+      values.language.items.push(siteTag({type: "language", id: language.id, name: language.name}));
+    }
+  }
+  if (title.english && title.english !== name)
+    values.originalTitle = {state: "value", items: [{text: String(title.english)}]};
   return {
     id,
     title: String(name),
-    subtitle: title.english && title.english !== name ? String(title.english) : null,
-    listSubtitleTagGroups: [groupNames.artist, groupNames.group],
     coverUrl: mediaUrl(item.cover || item.thumbnail, true),
-    tags,
-    badge: language ? { text: language.label, tagGroup: "语言" } : null,
+    fields: packDisplayFields(hook, values),
+
   };
 }
 async function apiPage(data) {
@@ -411,10 +407,10 @@ async function htmlComic(node) {
   return {
     id: comicId(match[1]),
     title: name,
-    listSubtitleTagGroups: [groupNames.artist, groupNames.group],
+
     coverUrl: mediaUrl(img?.attributes["data-src"] || img?.attributes.src, true),
-    tags: language ? [siteTag({ type: "language", id: language.id, name: language.name })] : [],
-    badge: language ? { text: language.label, tagGroup: "语言" } : null,
+    fields: packDisplayFields("getList", fieldsFromTags(language ? [{type: "language", id: language.id, name: language.name}] : [])),
+
   };
 }
 async function htmlTags(html) {
@@ -427,7 +423,7 @@ async function htmlTags(html) {
     const name = await text(anchor.html, ".name");
     if (!name) continue;
     const tagId = /\btag-(\d+)\b/.exec(anchor.attributes.class || "")?.[1];
-    result.push(siteTag({ type: match[1], name, id: tagId }));
+    result.push({type: match[1], name, id: tagId});
   }
   return result;
 }
@@ -442,11 +438,12 @@ function timestamp(value) {
   return time && Number.isFinite(time.getTime()) ? time.toISOString() : null;
 }
 function metadata(comic, data) {
-  const count = Number(data.num_pages);
-  if (Number.isSafeInteger(count) && count > 0)
-    comic.tags.push({ kind: "metadata", group: "页数", name: String(count) });
+  const count = data.num_pages == null ? NaN : Number(data.num_pages);
+  if (Number.isSafeInteger(count) && count >= 0)
+    comic.fields.pages = {state: "value", items: [{text: count + "P"}]};
+  else if (data.num_pages != null) fail("invalidData", "无效的作品页数");
   const uploaded = timestamp(data.upload_date);
-  if (uploaded) comic.tags.push({ kind: "metadata", group: "上传", name: uploaded.slice(0, 10) });
+  if (uploaded) comic.fields.uploaded = {state: "value", items: [{text: uploaded.slice(0, 10)}]};
   return comic;
 }
 async function htmlDetail(id) {
@@ -455,29 +452,24 @@ async function htmlDetail(id) {
   const secondaryTitle = await text(html, "h2.title");
   if (!mainTitle && !secondaryTitle) fail("invalidData", "未找到作品详情");
   const image = await first(html, "#cover img");
-  const tags = await htmlTags(html);
+  const values = fieldsFromTags(await htmlTags(html));
   const uploaded = (await first(html, "time[datetime]"))?.attributes.datetime;
-  if (uploaded)
-    tags.push({
-      kind: "metadata",
-      group: "上传",
-      name: timestamp(uploaded)?.slice(0, 10) || uploaded,
-    });
+  if (uploaded) values.uploaded = {state: "value", items: [{text: timestamp(uploaded)?.slice(0, 10) || uploaded}]};
   const pages = (await select(html, "#tags .tag-container")).find((node) =>
     /^Pages\s*:/i.test(node.text),
   );
   const count = /\b(\d+)\b/.exec(pages?.text || "")?.[1];
-  if (count) tags.push({ kind: "metadata", group: "页数", name: count });
+  if (count) values.pages = {state: "value", items: [{text: count + "P"}]};
+  if (secondaryTitle && mainTitle !== secondaryTitle && mainTitle)
+    values.originalTitle = {state: "value", items: [{text: mainTitle}]};
   const related = (
     await pool(await select(html, "#related-container .gallery, #related .gallery"), htmlComic)
   ).filter(Boolean);
   return {
     id,
     title: secondaryTitle || mainTitle,
-    subtitle: secondaryTitle && mainTitle !== secondaryTitle ? mainTitle : null,
-    listSubtitleTagGroups: [groupNames.artist, groupNames.group],
     coverUrl: mediaUrl(image?.attributes["data-src"] || image?.attributes.src, true),
-    tags,
+    fields: packDisplayFields("getComic", values),
     related,
   };
 }
@@ -571,7 +563,159 @@ async function login() {
   return { message: "已登录" };
 }
 // Source hooks
+
+// Declarative display and source-owned formatting. Missing parsed values are not clears.
+const display = {
+  "fields": {
+    "author": {
+      "label": "艺术家",
+      "type": "text",
+      "action": "list",
+      "role": "author"
+    },
+    "team": {
+      "label": "团体",
+      "type": "text",
+      "action": "list"
+    },
+    "category": {
+      "label": "分类",
+      "type": "text",
+      "action": "list"
+    },
+    "language": {
+      "label": "语言",
+      "type": "text",
+      "action": "list"
+    },
+    "series": {
+      "label": "原作",
+      "type": "text",
+      "action": "list"
+    },
+    "characters": {
+      "label": "角色",
+      "type": "text",
+      "action": "list"
+    },
+    "content": {
+      "label": "标签",
+      "type": "text",
+      "action": "list"
+    },
+    "pages": {
+      "label": "页数",
+      "type": "text",
+      "action": "none"
+    },
+    "uploaded": {
+      "label": "上传",
+      "type": "text",
+      "action": "none"
+    },
+    "originalTitle": {
+      "label": "Original title",
+      "type": "text",
+      "action": "none"
+    }
+  },
+  "list": {
+    "subtitle": [
+      "author",
+      "team"
+    ],
+    "tags": [
+      "category",
+      "series",
+      "characters",
+      "content"
+    ],
+    "stats": [
+      "pages",
+      "uploaded"
+    ],
+    "badge": [
+      "language"
+    ],
+    "rating": []
+  },
+  "detail": [
+    "originalTitle",
+    "author",
+    "team",
+    "category",
+    "language",
+    "series",
+    "characters",
+    "content",
+    "pages",
+    "uploaded"
+  ],
+  "capabilities": {
+    "getHome": [
+      "author",
+      "team",
+      "category",
+      "language",
+      "series",
+      "characters",
+      "content",
+      "originalTitle"
+    ],
+    "getList": [
+      "author",
+      "team",
+      "category",
+      "language",
+      "series",
+      "characters",
+      "content",
+      "originalTitle"
+    ],
+    "search": [
+      "author",
+      "team",
+      "category",
+      "language",
+      "series",
+      "characters",
+      "content",
+      "originalTitle"
+    ],
+    "getComic": [
+      "author",
+      "team",
+      "category",
+      "language",
+      "series",
+      "characters",
+      "content",
+      "pages",
+      "uploaded",
+      "originalTitle"
+    ],
+    "getFavoriteComics": [
+      "author",
+      "team",
+      "category",
+      "language",
+      "series",
+      "characters",
+      "content",
+      "originalTitle"
+    ]
+  }
+};
+function packDisplayFields(hook, values) {
+  const allowed = display.capabilities[hook];
+  return Object.fromEntries(Object.keys(display.fields).map(id => [id,
+    allowed.includes(id)
+      ? values[id] || {state: "unavailable", reason: "absentInResponse"}
+      : {state: "unavailable", reason: "notProvidedByEndpoint"},
+  ]));
+}
 defineSource({
+  display,
   readingMode: "gallery",
   tagSystem: "ehtag",
   settings,
@@ -673,7 +817,7 @@ defineSource({
         throw error;
       return htmlDetail(id);
     }
-    const comic = metadata(fromApi(data), data);
+    const comic = metadata(fromApi(data, "getComic"), data);
     comic.related = Array.isArray(data.related) ? await comicsFromApi(data.related) : [];
     return comic;
   },

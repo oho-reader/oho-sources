@@ -1,3 +1,4 @@
+const { validateSource } = require("./display-harness.cjs");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
@@ -21,7 +22,7 @@ function loadSource({
   runInNewContext(readFileSync(`${__dirname}/../sources/hitomi.js`, "utf8"), {
     Uint8Array,
     defineSource(value) {
-      source = value;
+      source = validateSource(value);
     },
     oho: {
       Error: class extends Error {
@@ -86,9 +87,9 @@ test("details clear the description while retaining category and upload time", a
   const comic = await loadSource().getComic({ comicId: "1" });
   assert.equal(comic.description, null);
   assert.ok(
-    comic.tags.some((tag) => tag.kind === "category" && tag.name === "manga"),
+    comic.fields.category.items.some((item) => item.text === "manga"),
   );
-  assert.ok(comic.tags.some((tag) => tag.group === "上传时间" && tag.name));
+  assert.ok(comic.fields.uploaded.items.some((item) => item.text));
 });
 
 for (const fallback of [false, true]) {
@@ -167,4 +168,23 @@ test('gallery metadata cache is bounded by memory as well as entry count', async
   });
   for (const comicId of ['1', '2', '3', '4', '1']) await source.getGallery({comicId});
   assert.equal(requests.filter(id => id === '1').length, 2);
+});
+
+
+test("Hitomi detail always requests fresh metadata even with a cached snapshot", async () => {
+  let requests = 0;
+  const source = loadSource({onGallery: () => {requests++;}});
+  const first = await source.getComic({comicId: "1"});
+  const second = await source.getComic({comicId: "1"});
+  assert.equal(first.observed, true);
+  assert.equal(second.observed, true);
+  assert.equal(requests, 2);
+  assert.equal(second.fields.pages.items[0].text, "0P");
+});
+
+test("Hitomi reading descriptor cache never substitutes a new detail request", async () => {
+  const source = loadSource({gallery: id => ({id: Number(id), title: "Gallery", files: [{hash: "a".repeat(64)}]})});
+  await source.getGallery({comicId: "1"});
+  const detail = await source.getComic({comicId: "1"});
+  assert.equal(detail.observed, true);
 });

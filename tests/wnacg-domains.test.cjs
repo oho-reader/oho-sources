@@ -1,3 +1,4 @@
+const { validateSource } = require("./display-harness.cjs");
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { test } = require('node:test');
@@ -24,7 +25,7 @@ function setup({ saved = [], configured = 'https://wnacg01.link/', responses = {
   const requests = [];
   const state = new Map([['domains', saved], ['publishPages', savedPublishers]]);
   runInNewContext(readFileSync(`${__dirname}/../sources/wnacg.js`, 'utf8'), {
-    defineSource(value) { source = value; },
+    defineSource(value) { source = validateSource(value); },
     oho: {
       Error: class extends Error { constructor(code, message) { super(message); this.code = code; } },
       settings: { async get(key) { return key === 'publishPage' ? configured : null; } },

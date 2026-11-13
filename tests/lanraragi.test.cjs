@@ -1,3 +1,4 @@
+const { validateSource } = require("./display-harness.cjs");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
@@ -16,7 +17,7 @@ function loadSource(respond) {
     readFileSync(`${__dirname}/../sources/lanraragi.js`, "utf8"),
     {
       defineSource(value) {
-        source = value;
+        source = validateSource(value);
       },
       oho: {
         Error: class extends Error {

@@ -1,3 +1,4 @@
+const { validateSource } = require("./display-harness.cjs");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
@@ -19,7 +20,7 @@ function webLoginFixture() {
   ];
   let source;
   runInNewContext(readFileSync(`${__dirname}/../sources/ehentai.js`, "utf8"), {
-    defineSource(value) { source = value; },
+    defineSource(value) { source = validateSource(value); },
     oho: {
       Error: class extends Error {
         constructor(code, message) { super(message); this.code = code; }
@@ -96,11 +97,11 @@ test("WebView login still rejects a real verification challenge", async () => {
 });
 
 for (const [length, expected] of [["42 pages", "42P"], ["1,234 pages", "1234P"], ["1 page", "1P"], ["unknown", null]]) {
-  test(`list footers retain dates and include available page counts (${length})`, async () => {
+  test(`list fields retain dates and include available page counts (${length})`, async () => {
     let source;
     const requests = [];
     runInNewContext(readFileSync(`${__dirname}/../sources/ehentai.js`, "utf8"), {
-      defineSource(value) { source = value; },
+      defineSource(value) { source = validateSource(value); },
       oho: {
         settings: { async get() { return null; } },
         storage: { async get() { return null; } },
@@ -130,14 +131,16 @@ for (const [length, expected] of [["42 pages", "42P"], ["1,234 pages", "1234P"],
       await source.getFavoriteComics({ folderId: "all" }),
     ];
     for (const result of results) {
-      assert.equal(result.items[0].footer, "2026-01-02 03:04" + (expected ? " | " + expected : ""));
+      assert.equal(result.items[0].fields.posted.items[0].text, "2026-01-02 03:04");
+      assert.equal(result.items[0].fields.pages.state, expected ? "value" : "unavailable");
+      if (expected) assert.equal(result.items[0].fields.pages.items[0].text, expected);
       assert.equal(result.items[0].commentCount, undefined);
     }
     assert.equal(requests.length, 3);
   });
 }
 
-test("E-Hentai detail metadata stays out of cached list tags", async () => {
+test("E-Hentai detail informational fields keep content and navigation separate", async () => {
   let source;
   const rows = {
     posted: ["Posted:", "2026-01-02 03:04"],
@@ -145,7 +148,7 @@ test("E-Hentai detail metadata stays out of cached list tags", async () => {
     favorited: ["Favorited:", "10 times"],
   };
   runInNewContext(readFileSync(`${__dirname}/../sources/ehentai.js`, "utf8"), {
-    defineSource(value) { source = value; },
+    defineSource(value) { source = validateSource(value); },
     oho: {
       settings: { async get() { return null; } },
       storage: { async get() { return null; } },
@@ -169,16 +172,11 @@ test("E-Hentai detail metadata stays out of cached list tags", async () => {
   });
 
   const comic = await source.getComic({ comicId: "1/0123456789" });
-  for (const group of ["上传者", "时间", "页数", "收藏"]) {
-    const tag = comic.tags.find((tag) => tag.group === group);
-    assert.ok(tag, `Missing ${group}`);
-    assert.equal(tag.kind, "metadata", group);
-    assert.equal(tag.searchQuery, undefined, group);
-    assert.equal(tag.listTarget, undefined, group);
+  for (const id of ["uploader", "posted", "pages", "favorites"]) {
+    const field = comic.fields[id];
+    assert.equal(field.state, "value", id);
+    for (const item of field.items) { assert.equal(item.query, undefined); assert.equal(item.target, undefined); }
   }
   const cached = JSON.parse(JSON.stringify(comic));
-  assert.deepEqual(
-    cached.tags.filter((tag) => tag.kind !== "metadata").map((tag) => tag.name),
-    ["Sample artist", "Manga"],
-  );
+  assert.deepEqual(["author", "category"].flatMap(id => cached.fields[id].items.map(item => item.text)), ["Sample artist", "Manga"]);
 });
