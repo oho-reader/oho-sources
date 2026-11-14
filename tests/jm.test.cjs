@@ -5,9 +5,9 @@ const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
 
-function loadSource(respond) {
+function loadSource(respond, initialStorage = []) {
   let source;
-  const storage = new Map();
+  const storage = new Map(initialStorage);
   runInNewContext(readFileSync(`${__dirname}/../sources/jm.js`, "utf8"), {
     defineSource(value) { source = validateSource(value); },
     oho: {
@@ -18,6 +18,7 @@ function loadSource(respond) {
       storage: {
         async get(key) { return storage.get(key); },
         async set(key, value) { storage.set(key, value); },
+        async remove(key) { storage.delete(key); },
       },
       crypto: {
         async encode(text, encoding = "utf8") { return Buffer.from(text, encoding); },
@@ -29,9 +30,9 @@ function loadSource(respond) {
         },
       },
       http: {
-        async request({ url, headers }) {
+        async request({ url, headers, body }) {
           const time = headers.tokenparam.split(",")[0];
-          const data = respond(new URL(url));
+          const data = respond(new URL(url), body);
           const key = crypto.createHash("md5").update(time + "185Hcomic3PAPP7R").digest("hex");
           const cipher = crypto.createCipheriv("aes-256-ecb", Buffer.from(key), null);
           const encrypted = Buffer.concat([cipher.update(JSON.stringify(data)), cipher.final()]);
@@ -134,6 +135,37 @@ test("home translation sections search by slug rather than synthetic section ID"
   assert.equal(first.items[0].id, "123");
   assert.equal(second.items[0].id, "456");
   assert.equal(second.totalPages, 2);
+});
+
+test("aggregate favorites permits ensure-favorited but not folder deletion", async () => {
+  const source = loadSource(() => ({folder_list: [{FID: 7, name: "Folder"}]}), [["uid", "42"]]);
+  const folders = await source.getFavoriteFolders();
+  assert.deepEqual(plain(folders[0]), {id: "0", name: "全部", capabilities: ["add", "remove"]});
+  await assert.rejects(source.deleteFavoriteFolder({folderId: "0"}), {code: "invalidData"});
+});
+
+for (const alreadyFavorited of [false, true]) {
+  test(`aggregate target ensures favorite without moving (existing=${alreadyFavorited})`, async () => {
+    const writes = [];
+    const source = loadSource((url, body) => {
+      if (url.pathname === "/album") return {is_favorite: alreadyFavorited ? "1" : "0"};
+      writes.push([url.pathname, body]);
+      assert.equal(url.pathname, "/favorite");
+      return {status: "ok", type: "add"};
+    }, [["uid", "42"]]);
+    await source.setFavorite({comicId: "123", folderId: "0"});
+    assert.deepEqual(writes, alreadyFavorited ? [] : [["/favorite", "aid=123"]]);
+  });
+}
+
+test("favorite state preserves unknown folder membership without scanning lists", async () => {
+  const source = loadSource(url => {
+    assert.equal(url.pathname, "/album");
+    return {is_favorite: "1"};
+  }, [["uid", "42"]]);
+  assert.deepEqual(plain(await source.getFavoriteStates({comicIds: ["123"]})), [
+    {comicId: "123", isFavorited: true, folderIds: null},
+  ]);
 });
 
 test("unknown home section types do not fabricate category navigation", async () => {

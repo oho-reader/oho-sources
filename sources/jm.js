@@ -2,7 +2,7 @@
 {
   "id": "jm",
   "name": "禁漫天堂",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "apiVersion": 1,
   "description": "JM 移动接口。仅提供阅读框架接入，不提供漫画内容。"
 }
@@ -573,7 +573,7 @@ async function jmSetFavorite(comicId, folderId) {
       await jmRequireLogin();
       if (
         folderId !== null &&
-        (typeof folderId !== "string" || !/^\d+$/.test(folderId) || folderId === "0")
+        (typeof folderId !== "string" || !/^\d+$/.test(folderId))
       )
         throw jmError("invalidData", "请选择可写的收藏夹");
       const pendingKey = "uncertainFavorite:" + jmId(await oho.storage.get("uid")) + ":" + id;
@@ -625,7 +625,9 @@ async function jmSetFavorite(comicId, folderId) {
       } else if (pending) {
         await oho.storage.remove(pendingKey);
       }
-      if (!desired) return null;
+      // The aggregate target ensures a favorite exists; it is not a physical
+      // folder and must not move an existing favorite out of its current folder.
+      if (!desired || folderId === "0") return null;
       await oho.storage.set(pendingKey, { stage: "move", folderId });
       try {
         jmConfirmWrite(
@@ -1087,9 +1089,9 @@ defineSource({
   async getFavoriteFolders() {
     await jmRequireLogin();
     const data = jmObject(await jmApi("/favorite"));
-    // The aggregate view permits global cancellation, never add/move/delete.
+    // Adding to the aggregate means ensure-favorited, not move-to-folder-zero.
     return [
-      { id: "0", name: "全部", capabilities: ["remove"] },
+      { id: "0", name: "全部", capabilities: ["add", "remove"] },
       ...jmArray(data.folder_list)
         .filter((e) => String(e.FID) !== "0")
         .map((e) => ({
