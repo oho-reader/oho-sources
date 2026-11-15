@@ -2,7 +2,7 @@
 {
   "id": "jm",
   "name": "禁漫天堂",
-  "version": "0.1.1",
+  "version": "0.1.0",
   "apiVersion": 1,
   "description": "JM 移动接口。仅提供阅读框架接入，不提供漫画内容。"
 }
@@ -83,7 +83,6 @@ let jmAuthTail = Promise.resolve();
 let jmRelogin = null;
 const jmRequests = new Set();
 const jmCheckIns = new Map();
-const jmWrites = new Map();
 
 // Validation and protocol encoding
 function jmError(code, message) {
@@ -495,14 +494,13 @@ function jmSort(filters, fallback = "mr") {
 async function jmAlbum(comicId) {
   return jmObject(await jmApi("/album?id=" + jmId(comicId)));
 }
-async function jmState(comicId, reauthenticate = true) {
+async function jmState(comicId) {
   await jmRequireLogin();
-  const path = "/album?id=" + jmId(comicId);
-  const data = jmObject(await (reauthenticate ? jmRead(path) : jmRaw(path)));
+  const data = jmObject(await jmRead("/album?id=" + jmId(comicId)));
   const isFavorited = jmFlag(data.is_favorite);
   return { comicId: jmId(comicId), isFavorited, folderIds: isFavorited === false ? [] : null };
 }
-// Account mutations: check-in and guarded favorite writes
+// Account mutations: check-in and explicit favorite writes
 async function jmDaily(automatic) {
   const uid = await oho.storage.get("uid");
   if (!uid) {
@@ -565,94 +563,24 @@ async function jmDaily(automatic) {
   }
 }
 async function jmSetFavorite(comicId, folderId) {
+  await jmRequireLogin();
   const id = jmId(comicId);
-  const previous = jmWrites.get(id) || Promise.resolve();
-  const operation = previous
-    .catch(() => {})
-    .then(async () => {
-      await jmRequireLogin();
-      if (
-        folderId !== null &&
-        (typeof folderId !== "string" || !/^\d+$/.test(folderId))
-      )
-        throw jmError("invalidData", "请选择可写的收藏夹");
-      const pendingKey = "uncertainFavorite:" + jmId(await oho.storage.get("uid")) + ":" + id;
-      const pending = await oho.storage.get(pendingKey);
-      if (pending && pending.stage === "move" && folderId !== null)
-        throw jmError(
-          "outcomeUnknown",
-          "上次移动结果未确认，请在网站核对并处理；为避免重复移动，已停止本次操作",
-        );
-      const state = await jmState(id, false);
-      if (state.isFavorited === null)
-        throw jmError("stateUnknown", "无法确认当前收藏状态，未执行操作");
-      const desired = folderId !== null;
-      if (state.isFavorited !== desired) {
-        // Persist intent before sending: a runtime timeout must not erase uncertainty.
-        // Cancellation must not erase an unresolved move lock unless confirmed.
-        const keepMoveLock = pending && pending.stage === "move" && !desired;
-        if (!keepMoveLock) await oho.storage.set(pendingKey, { stage: "toggle", desired });
-        let result;
-        try {
-          result = jmConfirmWrite(await jmRaw("/favorite", "aid=" + id));
-        } catch (error) {
-          if (error.jmRejected) {
-            if (!keepMoveLock) await oho.storage.remove(pendingKey);
-            throw error;
-          }
-          let actual;
-          try {
-            actual = await jmState(id, false);
-          } catch (_) {
-            throw jmError("outcomeUnknown", "收藏请求结果未确认，请重新查询状态；不会直接重试切换");
-          }
-          if (actual.isFavorited !== desired)
-            throw jmError("outcomeUnknown", "收藏请求未确认达到目标状态，请核对后重试");
-          result = null;
-        }
-        if (result && result.type !== (desired ? "add" : "remove")) {
-          // Unknown/mismatched response must never lead to another blind toggle.
-          let actual;
-          try {
-            actual = await jmState(id, false);
-          } catch (_) {
-            throw jmError("outcomeUnknown", "无法核对收藏动作，请重新读取状态");
-          }
-          if (actual.isFavorited !== desired)
-            throw jmError("outcomeUnknown", "网站返回的收藏动作与预期不一致，请核对状态");
-        }
-        await oho.storage.remove(pendingKey);
-      } else if (pending) {
-        await oho.storage.remove(pendingKey);
-      }
-      // The aggregate target ensures a favorite exists; it is not a physical
-      // folder and must not move an existing favorite out of its current folder.
-      if (!desired || folderId === "0") return null;
-      await oho.storage.set(pendingKey, { stage: "move", folderId });
-      try {
-        jmConfirmWrite(
-          await jmRaw(
-            "/favorite_folder",
-            "type=move&folder_id=" + encodeURIComponent(folderId) + "&aid=" + id,
-          ),
-        );
-      } catch (error) {
-        if (error.jmRejected) {
-          await oho.storage.remove(pendingKey);
-          throw error;
-        }
-        // A move cannot be verified cheaply: never scan folders or replay it.
-        throw jmError("outcomeUnknown", "移动结果未确认，请在网站核对；已阻止重复移动");
-      }
-      await oho.storage.remove(pendingKey);
-      return null;
-    });
-  jmWrites.set(id, operation);
-  try {
-    return await operation;
-  } finally {
-    if (jmWrites.get(id) === operation) jmWrites.delete(id);
+  if (folderId !== null && (typeof folderId !== "string" || !/^\d+$/.test(folderId)))
+    throw jmError("invalidData", "请选择可写的收藏夹");
+  // Presence-mode callers already read is_favorite when opening the editor.
+  // Submit the chosen action once, without another read, replay or rollback.
+  const result = jmConfirmWrite(await jmRaw("/favorite", "aid=" + id));
+  if (result.type !== (folderId === null ? "remove" : "add"))
+    throw jmError("outcomeUnknown", "收藏操作结果与预期不一致，请刷新后重试");
+  // A new favorite starts in the default placement. Only custom targets need
+  // the second write; existing favorites are never offered an add/move action.
+  if (folderId !== null && folderId !== "0") {
+    jmConfirmWrite(await jmRaw(
+      "/favorite_folder",
+      "type=move&folder_id=" + encodeURIComponent(folderId) + "&aid=" + id,
+    ));
   }
+  return null;
 }
 
 // Source hooks
@@ -713,7 +641,7 @@ defineSource({
   searchFilters: [JM_SORT_FILTER],
   listFilters: [JM_SORT_FILTER],
   explore: [{ id: "home", title: "首页", target: { kind: "home" } }],
-  favorites: { folders: true, create: true, membership: "single" },
+  favorites: { folders: true, create: true, membership: "single", state: "presence" },
   async getSettings() {
     await jmAuthTail;
     const uid = await oho.storage.get("uid");
@@ -1089,7 +1017,7 @@ defineSource({
   async getFavoriteFolders() {
     await jmRequireLogin();
     const data = jmObject(await jmApi("/favorite"));
-    // Adding to the aggregate means ensure-favorited, not move-to-folder-zero.
+    // Zero lists all favorites; choosing it for a new favorite keeps default placement.
     return [
       { id: "0", name: "全部", capabilities: ["add", "remove"] },
       ...jmArray(data.folder_list)

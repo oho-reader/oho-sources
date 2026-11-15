@@ -137,24 +137,51 @@ test("home translation sections search by slug rather than synthetic section ID"
   assert.equal(second.totalPages, 2);
 });
 
-test("aggregate favorites permits ensure-favorited but not folder deletion", async () => {
+test("default favorite placement permits adding but not folder deletion", async () => {
   const source = loadSource(() => ({folder_list: [{FID: 7, name: "Folder"}]}), [["uid", "42"]]);
   const folders = await source.getFavoriteFolders();
   assert.deepEqual(plain(folders[0]), {id: "0", name: "全部", capabilities: ["add", "remove"]});
   await assert.rejects(source.deleteFavoriteFolder({folderId: "0"}), {code: "invalidData"});
 });
 
-for (const alreadyFavorited of [false, true]) {
-  test(`aggregate target ensures favorite without moving (existing=${alreadyFavorited})`, async () => {
+for (const folderId of ["0", "7"]) {
+  test(`presence add to ${folderId} uses only writes without preflight or verification reads`, async () => {
     const writes = [];
     const source = loadSource((url, body) => {
-      if (url.pathname === "/album") return {is_favorite: alreadyFavorited ? "1" : "0"};
       writes.push([url.pathname, body]);
-      assert.equal(url.pathname, "/favorite");
-      return {status: "ok", type: "add"};
+      if (url.pathname === "/favorite") return {status: "ok", type: "add"};
+      assert.equal(url.pathname, "/favorite_folder");
+      return {status: "ok"};
     }, [["uid", "42"]]);
-    await source.setFavorite({comicId: "123", folderId: "0"});
-    assert.deepEqual(writes, alreadyFavorited ? [] : [["/favorite", "aid=123"]]);
+    assert.equal(source.favorites.state, "presence");
+    await source.setFavorite({comicId: "123", folderId});
+    assert.deepEqual(writes, [
+      ["/favorite", "aid=123"],
+      ...folderId === "0" ? [] : [["/favorite_folder", "type=move&folder_id=7&aid=123"]],
+    ]);
+  });
+}
+
+test("presence cancellation is one write without any folder lookup", async () => {
+  const requests = [];
+  const source = loadSource((url, body) => {
+    requests.push([url.pathname, body]);
+    return {status: "ok", type: "remove"};
+  }, [["uid", "42"]]);
+  await source.setFavorite({comicId: "123", folderId: null});
+  assert.deepEqual(requests, [["/favorite", "aid=123"]]);
+});
+
+for (const type of ["remove", "edit", undefined]) {
+  test(`mismatched add response ${type} fails without readback or replay`, async () => {
+    let count = 0;
+    const source = loadSource(url => {
+      count++;
+      assert.equal(url.pathname, "/favorite");
+      return {status: "ok", type};
+    }, [["uid", "42"]]);
+    await assert.rejects(source.setFavorite({comicId: "123", folderId: "7"}), {code: "outcomeUnknown"});
+    assert.equal(count, 1);
   });
 }
 

@@ -129,6 +129,49 @@ test("WNACG additions make exactly one POST per comic with no bookshelf scans", 
   );
 });
 
+test("WNACG accepts repeated explicit additions without pre-reading membership", async () => {
+  const {source, requests} = favoriteSource(() => ({status: 200, body: '{"ret":true}'}));
+  await source.addFavorite({folderId: "7", comicIds: ["12"]});
+  await source.addFavorite({folderId: "7", comicIds: ["12"]});
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(request => request.method === "POST"));
+});
+
+test("WNACG deletes only selected record IDs without scanning or verifying shelves", async () => {
+  const {source, requests} = favoriteSource(() => ({status: 200, body: '{"ret":true}'}));
+  assert.equal(source.removeFavorite, undefined);
+  await source.removeFavoriteRecords({folderId: "7", favoriteIds: ["901", "903"]});
+  assert.deepEqual(requests.map(request => new URL(request.url).pathname), [
+    "/users-fav_del-id-901.html", "/users-fav_del-id-903.html",
+  ]);
+});
+
+test("WNACG validates all selected record IDs before deleting", async () => {
+  const {source, requests} = favoriteSource(() => { throw new Error("Unexpected request"); });
+  await assert.rejects(source.removeFavoriteRecords({folderId: "7", favoriteIds: ["901", "bad"]}), {code: "invalidData"});
+  assert.equal(requests.length, 0);
+});
+
+test("WNACG shelf parsing preserves duplicate comics with separate favorite IDs", async () => {
+  const requests = [];
+  const source = loadSource(false, null, {
+    storage: { async get() { return {base: "https://wnacg.com"}; } },
+    http: {async request(request) { requests.push(request); return {status: 200, body: "shelf"}; }},
+    html: {async select(html, selector) {
+      if (selector === "div.asTB") return [{html: "901"}, {html: "902"}];
+      if (selector === "div.box_cel.u_listcon > p.l_title > a")
+        return [{text: "Same comic", attributes: {href: "/photos-index-aid-12.html"}}];
+      if (selector === "div.box_cel.u_listcon > p.alopt > a")
+        return [{attributes: {onclick: `del('/users-fav_del-id-${html}.html')`}}];
+      return [];
+    }},
+  });
+  const page = await source.getFavoriteComics({folderId: "7", page: 1});
+  assert.deepEqual(page.items.map(item => item.id).join(","), "12,12");
+  assert.deepEqual(page.items.map(item => item.favoriteId).join(","), "901,902");
+  assert.equal(requests.length, 1);
+});
+
 test("WNACG validates the entire add batch before writing", async () => {
   const { source, requests } = favoriteSource(() => {
     throw new Error("Unexpected request");

@@ -292,7 +292,7 @@ defineSource({
     return null;
   },
 
-  favorites: { folders: false }, // Omit favorites and its hooks if unsupported.
+  favorites: { folders: false, state: "none" }, // Omit favorites and its hooks if unsupported.
   async getFavoriteFolders() {
     return [{ id: "demo", name: "Demo favorites", count: 1, capabilities: [] }];
   }, // folders:false requires exactly one stable container, even when empty.
@@ -313,13 +313,21 @@ defineSource({
   // async deleteFavoriteFolder({folderId}) { return null; },
   // async addFavorite({folderId,comicIds}) { return null; },
   // async removeFavorite({folderId,comicIds}) { return null; },
-  // add/remove must be idempotent; batch operations may partially succeed.
+  // Additions may create duplicate records: never automatically retry a write.
+  // For record-based favorites, return favoriteId on each getFavoriteComics item.
+  // Distinct records may share a comic id; the App preserves each record in server order.
+  // async removeFavoriteRecords({folderId,favoriteIds}) { return null; },
+  // Delete exactly those record IDs, never scan pages to guess a record from a comic ID.
 
   // Single-membership alternative: favorites:{folders:true,membership:'single'}.
   // Requires getFavoriteStates and setFavorite, with declared add/remove capabilities.
   // async setFavorite({comicId,folderId}) { return null; }, // string moves/adds, null removes.
-  // Re-read BEFORE writing; unknown => stateUnknown. Never blindly replay toggle/move.
-  // Confirm actual server state; uncertain outcome => outcomeUnknown, not success or auto-retry.
+  // state:'membership' edits known assignments. Use state:'presence' when only isFavorited
+  // can be read: unfavorited comics choose an add target, favorited comics can only cancel.
+  // state:'none' exposes explicit add targets without pretending membership is known.
+  // Use the state read when opening the editor; an extra pre-write read is not required.
+  // Failures show a page error. User refresh reloads state, never replays a write.
+  // Batch selection supports local favorites only.
 });
 
 // Inside hooks: HTTP errors are responses, not exceptions; inspect business errors too.

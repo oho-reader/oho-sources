@@ -415,7 +415,9 @@ async function wnMutation(base, path, body) {
   }
   if (
     data &&
-    (data.status === false ||
+    (data.ret === false ||
+      data.ret === 0 ||
+      data.status === false ||
       data.status === 0 ||
       data.success === false ||
       data.success === 0 ||
@@ -453,23 +455,6 @@ async function wnAddFavorite(base, folderId, comicId) {
   if (!flags.some((value) => value === true || value === 1))
     throw wnError("outcomeUnknown", "收藏响应无法确认，请到网站核对；未自动重试");
 }
-async function wnFindFavorites(base, folderId, comicIds) {
-  const remaining = new Set(comicIds.map(wnId));
-  const found = new Map();
-  let page = 1;
-  let total = 1;
-  const deadline = Date.now() + 20000;
-  do {
-    if (Date.now() >= deadline) throw wnError("requestFailed", "收藏列表读取超时，请重试");
-    const result = await wnFavorites(base, folderId, page);
-    total = result.totalPages;
-    for (const item of result.items)
-      if (remaining.delete(item.id)) found.set(item.id, item.favoriteId);
-    page++;
-  } while (remaining.size && page <= total);
-  return found;
-}
-
 function wnOrigin(url) {
   const match = /^(https?):\/\/([a-z0-9.-]+)(:\d+)?(?:[/?#]|$)/i.exec(String(url || ""));
   if (!match) return null;
@@ -601,7 +586,7 @@ defineSource({
   settings: WN_SETTINGS,
   readingMode: "gallery",
   explore: [{ id: "home", title: "首页", target: { kind: "home" } }],
-  favorites: { folders: true, create: true },
+  favorites: { folders: true, create: true, state: "none" },
   async getSettings() {
     const domains = await wnDomains();
     const account = await oho.storage.get("account");
@@ -864,17 +849,15 @@ defineSource({
     for (const id of ids) await wnAddFavorite(base, folder, id);
     return null;
   },
-  async removeFavorite({ folderId, comicIds }) {
+  async removeFavoriteRecords({ folderId, favoriteIds }) {
+    wnId(folderId);
+    if (!Array.isArray(favoriteIds)) throw wnError("invalidData", "无效的收藏记录列表");
+    const ids = [...new Set(favoriteIds.map(wnId))];
+    if (!ids.length) return null;
     const base = await wnAuthBase();
-    const existing = await wnFindFavorites(base, folderId, comicIds);
-    for (const favoriteId of existing.values()) {
-      await wnMutation(
-        base,
-        `/users-fav_del-id-${wnId(favoriteId)}.html?ajax=true&_t=${Math.random()}`,
-      );
+    for (const id of ids) {
+      await wnMutation(base, `/users-fav_del-id-${id}.html?ajax=true&_t=${Math.random()}`);
     }
-    const remaining = await wnFindFavorites(base, folderId, comicIds);
-    if (remaining.size) throw wnError("outcomeUnknown", "未能确认移除结果，请刷新列表");
     return null;
   },
 });

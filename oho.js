@@ -98,6 +98,7 @@
  * @property {string | null} [status] Website status text.
  * @property {Comic[] | null} [related] Same-source recommendations, projected using getList capabilities if present.
  * @property {string | null} [addedAt] Favorites only: real server date with timezone.
+ * @property {string} [favoriteId] Favorites only: stable source-owned record ID, unique within a folder. Defaults to id. Repeated comics require distinct record IDs; navigation and local favorites still use id.
  */
 
 /**
@@ -225,6 +226,7 @@
  * @property {boolean} folders false requires exactly one stable container, even when empty; no create/rename/delete.
  * @property {boolean} [create] Requires createFavoriteFolder.
  * @property {'multiple' | 'single'} [membership] Default multiple. Single requires getFavoriteStates/setFavorite.
+ * @property {'membership' | 'presence' | 'none'} [state] Read capability, independent of membership. Default membership when getFavoriteStates exists, otherwise none. membership edits known folder assignments; presence exposes add when not favorited and global cancellation when favorited, never moves; none exposes explicit additions only. Network editing is single-comic only; batch favorites are local-only. Presence requires single membership and getFavoriteStates/setFavorite.
  */
 /**
  * @typedef {Object} FavoriteFolder
@@ -237,7 +239,7 @@
  * @typedef {Object} FavoriteState
  * @property {string} comicId Requested ID, unique in response.
  * @property {boolean | null} isFavorited null means unknown, never false.
- * @property {string[] | null} [folderIds] null/omitted means unknown, [] means known empty; single permits at most one. Multiple-membership sources with unknown folder membership expose explicit additions only, not checked membership or inferred removals.
+ * @property {string[] | null} [folderIds] null/omitted means unknown, [] means known empty; single permits at most one. Presence mode needs only isFavorited, never invents folder assignment. Unknown multi-folder membership permits explicit additions only, not checked membership or inferred removals.
  */
 
 /**
@@ -277,13 +279,14 @@
  * @property {(args: {key: string, value: Json}) => Awaitable<null>} [onSettingChanged] Value already saved; throwing does not roll back. Source decides whether to clear credentials.
  * @property {(args: {}) => Awaitable<FavoriteFolder[]>} [getFavoriteFolders]
  * @property {(args: {folderId: string} & ListNavigation) => Awaitable<ComicPage>} [getFavoriteComics] Page mode requires totalPages. Preserve server order, no filters/sort argument.
- * @property {(args: {comicIds: string[]}) => Awaitable<FavoriteState[]>} [getFavoriteStates] At most 200 unique IDs; missing states remain unknown. Display-state lookups use at most one request per comic (batch when available); never traverse folders/pages to guess membership. This display budget does not replace single-membership write safety checks.
- * @property {(args: {comicId: string, folderId: string | null}) => Awaitable<null>} [setFavorite] Single membership: explicit target folder, null removes. Re-read before writing; unknown => stateUnknown. Confirm success; uncertainty => outcomeUnknown, never blind toggle/move replay.
+ * @property {(args: {comicIds: string[]}) => Awaitable<FavoriteState[]>} [getFavoriteStates] At most 200 unique IDs; missing states remain unknown. State lookups use at most one request per comic (batch when available); never traverse folders/pages to guess membership. Lookup failure is an error, not an unsupported-state fallback.
+ * @property {(args: {comicId: string, folderId: string | null}) => Awaitable<null>} [setFavorite] Single membership: explicit target folder, null removes. Presence-mode callers use the state loaded when opening the editor: only add an unfavorited comic or cancel a favorited one. Do not require an extra pre-write read. Use the write response; failures show a page error and user refresh reloads without replay or rollback.
  * @property {(args: {name: string}) => Awaitable<{id: string}>} [createFavoriteFolder]
  * @property {(args: {folderId: string, name: string}) => Awaitable<null>} [renameFavoriteFolder]
  * @property {(args: {folderId: string}) => Awaitable<null>} [deleteFavoriteFolder]
- * @property {(args: {folderId: string, comicIds: string[]}) => Awaitable<null>} [addFavorite] Multiple membership; idempotent, batch writes may partially succeed.
- * @property {(args: {folderId: string, comicIds: string[]}) => Awaitable<null>} [removeFavorite] Multiple membership; idempotent.
+ * @property {(args: {folderId: string, comicIds: string[]}) => Awaitable<null>} [addFavorite] Explicit additions, including legitimate duplicate records where supported. Never assume additions are idempotent or automatically replay them.
+ * @property {(args: {folderId: string, comicIds: string[]}) => Awaitable<null>} [removeFavorite] Remove known comic memberships for sources without separate record IDs.
+ * @property {(args: {folderId: string, favoriteIds: string[]}) => Awaitable<null>} [removeFavoriteRecords] Remove exactly the selected records by favoriteId, without scanning for comic IDs. Preferred over removeFavorite for network list deletion; does not enable cancellation from comic details.
  */
 
 /**
