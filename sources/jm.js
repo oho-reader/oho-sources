@@ -464,7 +464,6 @@ function jmComic(data, host, hook = "getList") {
     values.updated = displayText(Number.isFinite(timestamp) && timestamp > 0
       ? new Date(timestamp * 1000).toISOString().slice(0, 10) : null);
     values.views = displayText(jmDisplayCount(data.total_views));
-    values.likes = displayText(jmDisplayCount(data.likes));
     values.content = jmContent(data.tags);
     values.works = jmContent(data.works);
     values.characters = jmContent(data.actors);
@@ -595,21 +594,20 @@ const display = {
     characters: {label: "角色", type: "text", action: "search"},
     updated: {label: "更新", type: "text", action: "none"},
     views: {label: "浏览", type: "text", action: "none"},
-    likes: {label: "点赞", type: "text", action: "none"},
   },
   list: {
     subtitle: ["author"],
     tags: ["categories", "content", "works", "characters"],
-    stats: ["views", "likes"],
+    stats: ["views"],
     badge: [],
     rating: [],
   },
-  detail: ["author", "categories", "content", "works", "characters", "updated", "views", "likes"],
+  detail: ["author", "categories", "content", "works", "characters", "updated", "views"],
   capabilities: {
     getHome: ["author", "categories"],
     search: ["author", "categories"],
     getList: ["author", "categories"],
-    getComic: ["author", "categories", "content", "works", "characters", "updated", "views", "likes"],
+    getComic: ["author", "categories", "content", "works", "characters", "updated", "views"],
     getFavoriteComics: ["author", "categories"],
   },
 };
@@ -900,8 +898,21 @@ defineSource({
     const data = await jmAlbum(id);
     return {
       ...jmComic({...data, id}, host, "getComic"),
+      likesCount: jmCount(data.likes),
+      isLiked: jmFlag(data.liked) ?? false,
       related: jmArray(data.related_list || []).map(item => jmComic(item, host, "getList")),
     };
+  },
+  async setLike({ comicId, isLiked }) {
+    await jmRequireLogin();
+    const id = jmId(comicId);
+    if (typeof isLiked !== "boolean") throw jmError("invalidData", "无效的点赞状态");
+    // /like toggles; submit once, never replay even after an auth error.
+    const result = jmObject(await jmRaw("/like", "id=" + id));
+    if (Number(result.code) !== 200 || result.status === "error")
+      throw jmError("requestFailed", String(result.msg || "JM 点赞操作失败"));
+    const data = jmObject(await jmRead("/album?id=" + id));
+    return {isLiked: jmFlag(data.liked) ?? isLiked, likesCount: jmCount(data.likes)};
   },
   async getChapters({ comicId, cursor }) {
     const id = jmId(comicId);

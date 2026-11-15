@@ -54,9 +54,53 @@ for (const value of [0, 12, "1.2万"]) {
     });
     const comic = await source.getComic({comicId: "123"});
     assert.equal(comic.fields.views.items[0].text, String(value));
-    assert.equal(comic.fields.likes.items[0].text, String(value));
+    assert.equal(comic.likesCount, typeof value === "number" ? value : null);
+    assert.equal(comic.isLiked, false);
+    assert.equal(comic.fields.likes, undefined);
+    assert.equal(source.display.fields.likes, undefined);
   });
 }
+
+for (const isLiked of [true, false]) {
+  test(`JM toggles like once and returns confirmed state ${isLiked}`, async () => {
+    const requests = [];
+    const source = loadSource((url, body) => {
+      requests.push(url.pathname);
+      if (url.pathname === "/like") {
+        assert.equal(body, "id=123");
+        return {code: 200, status: "ok"};
+      }
+      assert.equal(url.pathname, "/album");
+      return {liked: isLiked ? "1" : "0", likes: isLiked ? "13" : "12"};
+    }, [["uid", "7"]]);
+    assert.deepEqual(plain(await source.setLike({comicId: "123", isLiked})),
+      {isLiked, likesCount: isLiked ? 13 : 12});
+    assert.deepEqual(requests, ["/like", "/album"]);
+  });
+}
+
+test("JM like requires login without submitting a request", async () => {
+  const source = loadSource(() => { throw new Error("must not request"); });
+  await assert.rejects(source.setLike({comicId: "123", isLiked: true}), {code: "loginRequired"});
+});
+
+test("JM rejected like is not replayed or treated as success", async () => {
+  let requests = 0;
+  const source = loadSource(url => {
+    requests++;
+    assert.equal(url.pathname, "/like");
+    return {code: 200, status: "error", msg: "Rejected"};
+  }, [["uid", "7"]]);
+  await assert.rejects(source.setLike({comicId: "123", isLiked: true}), {code: "requestFailed"});
+  assert.equal(requests, 1);
+});
+
+test("JM details expose current account like state", async () => {
+  const source = loadSource(() => ({id: "123", name: "Comic", liked: "1", likes: "0"}));
+  const result = await source.getComic({comicId: "123"});
+  assert.equal(result.isLiked, true);
+  assert.equal(result.likesCount, 0);
+});
 
 test("home preserves each section's navigation type", async () => {
   const source = loadSource((url) => {

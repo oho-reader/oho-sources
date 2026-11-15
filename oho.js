@@ -92,6 +92,9 @@
  * @property {{[id: string]: DisplayValue}} fields EXACTLY every declared field ID, no omissions/extra keys/null.
  * @property {boolean} [observed] Defaults true after fresh network work. Source-private list cache reads MUST return false; they cannot update canonical content. getComic must make a fresh request and cannot return false.
  * @property {number | null} [commentCount] Nonnegative integer including zero; null/omission when unknown.
+ * @property {number | null} [likesCount] getComic only: nonnegative integer including zero; null/omission when unknown. Not display metadata.
+ * @property {boolean} [isLiked] getComic only: current account's like state, default false. Never infer from the count or persist across accounts.
+ * @property {boolean} [canUnlike] getComic only: default true; false disables the button once liked for one-way APIs.
  * @property {ReadingMode | null} [readingMode] Override requires matching hooks.
  * @property {string | null} [coverUrl] HTTP(S) URL.
  * @property {string | null} [description]
@@ -270,6 +273,7 @@
  * @property {(args: {}) => Awaitable<CategoryGroup[]>} [getCategories] Requires getList.
  * @property {(args: {target: Target}) => Awaitable<{sections: HomeSection[]}>} [getHome]
  * @property {(args: {target: Target}) => Awaitable<Filter[]>} [getListFilters] Replaces static filters for this target; [] clears them. Requires getList.
+ * @property {(args: {comicId: string, isLiked: boolean}) => Awaitable<{isLiked: boolean, likesCount?: number | null}>} [setLike] Enables the detail like button. Desired state comes from current details (default false). Check login and business errors; submit toggle APIs exactly once, never replay writes. Return confirmed account state and optional fresh count; otherwise the host adjusts a known count by the state delta. Throw on failure/uncertain outcome; do not substitute favorites.
  * @property {(args: {comicId: string, page: number}) => Awaitable<CommentPage>} [getComments] Read-only.
  * @property {(args: {comicId: string, commentId: string, page: number}) => Awaitable<CommentPage>} [getCommentReplies] Requires getComments; read-only.
  * @property {(args: {input: string}) => Awaitable<{comicId: string} | null>} [resolveInput] Suggestions only, never intercepts normal search submission.

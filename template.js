@@ -251,6 +251,15 @@ defineSource({
     return `${namespace}:${name.includes(" ") ? `"${name}"` : name}`; // Adapt to website syntax.
   },
 
+  // Optional source-account likes: omit setLike when the website has no API.
+  // getComic returns {likesCount: 0, isLiked: false, canUnlike: true} from fresh
+  // detail data, separately from display fields. Missing state defaults false.
+  // async setLike({comicId, isLiked}) {
+  //   // Check login, submit once, validate business success. Never retry a toggle.
+  //   // Return the resulting state and fresh count when available.
+  //   return {isLiked, likesCount: 1};
+  // },
+
   async getComments({ comicId, page }) {
     requireComic(comicId);
     return { items: page === 1 ? [{ id: "c1", author: "Reader", content: "Plain text",

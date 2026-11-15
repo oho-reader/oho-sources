@@ -5,7 +5,7 @@ const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
 
 const comicId = "a".repeat(24);
-function loadSource(respond) {
+function loadSource(respond, loggedIn = true) {
   let source;
   const requests = [];
   runInNewContext(readFileSync(`${__dirname}/../sources/picacg.js`, "utf8"), {
@@ -26,7 +26,7 @@ function loadSource(respond) {
       },
       secrets: {
         async get() {
-          return { base: "https://picaapi.picacomic.com", token: "fixture" };
+          return loggedIn ? { base: "https://picaapi.picacomic.com", token: "fixture" } : null;
         },
       },
       crypto: {
@@ -77,7 +77,10 @@ for (const count of [0, 17, undefined, -1, "12", 1.5]) {
     assert.equal(result.related[0].commentCount, result.commentCount);
     assert.equal(result.tags, undefined);
     assert.equal(result.fields.pages.items[0].text, "42P");
-    for (const id of ["pages", "likes", "uploader"]) {
+    assert.equal(result.likesCount, 12);
+    assert.equal(result.isLiked, false);
+    assert.equal(result.fields.likes, undefined);
+    for (const id of ["pages", "uploader"]) {
       assert.equal(result.fields[id].state, "value");
       assert.equal(result.fields[id].items[0].query, undefined);
       assert.equal(result.fields[id].items[0].target, undefined);
@@ -86,6 +89,45 @@ for (const count of [0, 17, undefined, -1, "12", 1.5]) {
       ["Fixture author", "Category", "Content tag"]);
   });
 }
+
+for (const isLiked of [true, false]) {
+  test(`Picacg toggles like once and reads back state ${isLiked}`, async () => {
+    const {source, requests} = loadSource(request => {
+      if (request.url.endsWith("/like")) {
+        assert.equal(request.method, "POST");
+        assert.equal(request.body, "{}");
+        return {action: isLiked ? "like" : "unlike"};
+      }
+      assert.equal(request.url.endsWith("/" + comicId), true);
+      return {comic: comic({isLiked, likesCount: isLiked ? 13 : 12})};
+    });
+    const result = await source.setLike({comicId, isLiked});
+    assert.equal(result.isLiked, isLiked);
+    assert.equal(result.likesCount, isLiked ? 13 : 12);
+    assert.equal(requests.length, 2);
+  });
+}
+
+test("Picacg like requires login before making a request", async () => {
+  const {source, requests} = loadSource(() => { throw new Error("must not request"); }, false);
+  await assert.rejects(source.setLike({comicId, isLiked: true}), {code: "loginRequired"});
+  assert.equal(requests.length, 0);
+});
+
+test("Picacg failed toggle is never replayed", async () => {
+  const {source, requests} = loadSource(() => { throw new Error("network failed"); });
+  await assert.rejects(source.setLike({comicId, isLiked: true}), /network failed/);
+  assert.equal(requests.length, 1);
+});
+
+test("Picacg details expose account like state separately from metadata", async () => {
+  const {source} = loadSource(({url}) => url.endsWith("/recommendation")
+    ? {comics: []} : {comic: comic({isLiked: true, likesCount: 0})});
+  const result = await source.getComic({comicId});
+  assert.equal(result.isLiked, true);
+  assert.equal(result.likesCount, 0);
+  assert.equal(source.display.fields.likes, undefined);
+});
 
 test("list builders expose stats without detail requests; search cannot obtain pages", async () => {
   const { source, requests } = loadSource(({url}) => ({ comics: { pages: 1, docs: [comic(url.includes("advanced-search") ? {pagesCount: undefined} : {})] } }));
@@ -97,7 +139,8 @@ test("list builders expose stats without detail requests; search cannot obtain p
   for (const [index, result] of results.entries()) {
     assert.equal(result.items[0].fields.pages.state, index === 1 ? "unavailable" : "value");
     if (index !== 1) assert.equal(result.items[0].fields.pages.items[0].text, "42P");
-    assert.equal(result.items[0].fields.likes.items[0].text, "12 likes");
+    assert.equal(result.items[0].fields.likes, undefined);
+    assert.equal(result.items[0].isLiked, undefined);
   }
   assert.equal(requests.length, 3);
   const unpaged = loadSource(() => ({ comics: [comic()] }));
@@ -217,10 +260,12 @@ for (const value of [0, undefined, null]) {
   test(`Picacg numeric formatter distinguishes zero and unavailable (${value})`, async () => {
     const {source} = loadSource(({url}) => url.endsWith("/recommendation") ? {comics: []} : {comic: comic({pagesCount: value, likesCount: value})});
     const result = await source.getComic({comicId});
-    for (const id of ["pages", "likes"]) assert.equal(result.fields[id].state, value === 0 ? "value" : "unavailable");
+    assert.equal(result.fields.pages.state, value === 0 ? "value" : "unavailable");
+    assert.equal(result.likesCount, value ?? null);
+    assert.equal(result.fields.likes, undefined);
     if (value === 0) {
       assert.equal(result.fields.pages.items[0].text, "0P");
-      assert.equal(result.fields.likes.items[0].text, "0 likes");
+      assert.equal(result.likesCount, 0);
     }
   });
 }

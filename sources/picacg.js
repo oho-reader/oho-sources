@@ -143,6 +143,13 @@ function picaText(value) {
 function picaCount(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
+function picaLikesCount(data) {
+  const raw = data.totalLikes ?? data.likesCount;
+  if (raw == null) return null;
+  const count = picaCount(raw);
+  if (count === null) throw picaError("invalidData", "哔咔返回了无效的点赞数");
+  return count;
+}
 function picaId(value) {
   if (typeof value !== "string" || !/^[a-f0-9]{24}$/i.test(value))
     throw picaError("invalidData", "无效的哔咔编号");
@@ -342,7 +349,6 @@ function picaComic(value, hook = "getList") {
     author: picaContent(data.author, "a"),
     categories: picaContent(data.categories, "c"),
     content: picaContent(data.tags),
-    likes: picaDisplayCount(data.totalLikes ?? data.likesCount, " likes"),
   };
   if (display.capabilities[hook].includes("pages")) values.pages = picaDisplayCount(data.pagesCount, "P");
   if (hook === "getComic") {
@@ -491,23 +497,22 @@ const display = {
     categories: {label: "分类", type: "text", action: "list"},
     content: {label: "标签", type: "text", action: "search"},
     pages: {label: "页数", type: "text", action: "none"},
-    likes: {label: "点赞", type: "text", action: "none"},
     updated: {label: "更新时间", type: "text", action: "none"},
     uploader: {label: "上传者", type: "text", action: "none"},
   },
   list: {
     subtitle: ["author"],
     tags: ["categories", "content"],
-    stats: ["pages", "likes"],
+    stats: ["pages"],
     badge: [],
     rating: [],
   },
-  detail: ["author", "team", "categories", "content", "pages", "likes", "updated", "uploader"],
+  detail: ["author", "team", "categories", "content", "pages", "updated", "uploader"],
   capabilities: {
-    getList: ["author", "categories", "content", "pages", "likes"],
-    search: ["author", "categories", "content", "likes"],
-    getComic: ["author", "team", "categories", "content", "pages", "likes", "updated", "uploader"],
-    getFavoriteComics: ["author", "categories", "content", "pages", "likes"],
+    getList: ["author", "categories", "content", "pages"],
+    search: ["author", "categories", "content"],
+    getComic: ["author", "team", "categories", "content", "pages", "updated", "uploader"],
+    getFavoriteComics: ["author", "categories", "content", "pages"],
   },
 };
 function unavailableDisplay() {
@@ -655,6 +660,18 @@ defineSource({
     );
     return { items: data.docs.map(item => picaComic(item, "search")), totalPages: data.pages };
   },
+  async setLike({ comicId, isLiked }) {
+    const id = picaId(comicId), config = await picaConfig();
+    if (typeof isLiked !== "boolean") throw picaError("invalidData", "无效的点赞状态");
+    const session = await picaSession(config);
+    // Toggle writes bypass picaRead: no automatic login/replay on failure.
+    await picaRaw(config, "comics/" + id + "/like", "POST", {}, session.token);
+    const data = picaObject((await picaRead(config, "comics/" + id)).comic);
+    return {
+      isLiked: typeof data.isLiked === "boolean" ? data.isLiked : isLiked,
+      likesCount: picaLikesCount(data),
+    };
+  },
   async getComic({ comicId }) {
     const id = picaId(comicId),
       config = await picaConfig();
@@ -666,6 +683,8 @@ defineSource({
     ).map(item => picaComic(item, "getList"));
     return {
       ...comic,
+      likesCount: picaLikesCount(data),
+      isLiked: data.isLiked === true,
       description: typeof data.description === "string" ? data.description : null,
       related,
     };
