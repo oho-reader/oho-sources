@@ -346,9 +346,29 @@ function tankArchives(tank) {
   });
 }
 
+function chapters(archives, tank) {
+  const members = archives.map((meta) => ({ meta, sections: archiveSections(meta) }));
+  const grouped = tank && members.some((member) => member.sections.length > 1);
+  const items = [];
+  for (const { meta, sections } of members) {
+    for (const section of sections) {
+      items.push({
+        id: tank ? meta.arcid + ":" + section.id : section.id,
+        title: section.title,
+        order: items.length + 1,
+        ...(grouped ? { group: { id: meta.arcid, title:
+          typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : meta.arcid } } : {}),
+      });
+    }
+  }
+  return items;
+}
 async function metadata(config, comicId) {
   requireComic(comicId);
-  if (!isTank(comicId)) return toComic(await archiveMetadata(config, comicId), config, "getComic");
+  if (!isTank(comicId)) {
+    const archive = await archiveMetadata(config, comicId);
+    return { ...toComic(archive, config, "getComic"), chapters: chapters([archive], false) };
+  }
   const tank = await tankMetadata(config, comicId, true);
   const archives = tankArchives(tank);
   // /full contains the Tank's own tags and member metadata; there is no
@@ -361,7 +381,7 @@ async function metadata(config, comicId) {
       if (tag) tags.add(tag);
     }
   }
-  return toComic(
+  return { ...toComic(
     {
       arcid: tank.id,
       title: tank.name,
@@ -375,7 +395,7 @@ async function metadata(config, comicId) {
     },
     config,
     "getComic",
-  );
+  ), chapters: chapters(archives, true) };
 }
 
 // ToC entries identify starts, never arbitrary ranges. File boundaries remain
@@ -645,40 +665,6 @@ defineSource({
 
   async getComic({ comicId }) {
     return metadata(await connection(), comicId);
-  },
-
-  async getChapters({ comicId, cursor = null }) {
-    requireComic(comicId);
-    if (cursor !== null) fail("invalidData", "本漫画只有一页章节目录，请刷新目录。");
-    const config = await connection();
-    const tank = isTank(comicId);
-    const archives = tank
-      ? tankArchives(await tankMetadata(config, comicId, true))
-      : [await archiveMetadata(config, comicId)];
-    const members = archives.map((meta) => ({ meta, sections: archiveSections(meta) }));
-    const grouped = tank && members.some((member) => member.sections.length > 1);
-    const items = [];
-    for (const { meta, sections } of members) {
-      for (const section of sections) {
-        items.push({
-          id: tank ? meta.arcid + ":" + section.id : section.id,
-          title: section.title,
-          order: items.length + 1,
-          ...(grouped
-            ? {
-                group: {
-                  id: meta.arcid,
-                  title:
-                    typeof meta.title === "string" && meta.title.trim()
-                      ? meta.title.trim()
-                      : meta.arcid,
-                },
-              }
-            : {}),
-        });
-      }
-    }
-    return { items, nextCursor: null, totalPages: 1 };
   },
 
   async getChapter({ comicId, chapterId }) {

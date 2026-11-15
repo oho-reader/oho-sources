@@ -64,6 +64,7 @@ function loadSource(series, thumbnails = null, host = {}) {
           const nodes = {
             "div.userwrap > h2": [{ text: "Test comic" }],
             "#sr_pub": series ? [{ text: "Series" }] : [],
+            "a[data-chid]": series ? [{ text: "Chapter", attributes: {"data-chid": "2"} }] : [],
             "div.asTBcell.uwconn > label": [
               { text: "分類：同人誌" },
               { text: `${series ? "章節" : "頁數"}：42` },
@@ -84,6 +85,28 @@ function loadSource(series, thumbnails = null, host = {}) {
   });
   return source;
 }
+
+test('series detail collects all directory pages without re-fetching the first page', async () => {
+  const requests = [];
+  const source = loadSource(true, null, {
+    http: {async request({url}) {
+      requests.push(url);
+      return {status: 200, body: /photos-index-page-(\d+)/.exec(url)[1]};
+    }},
+    html: {async select(html, selector) {
+      if (selector === 'div.userwrap > h2') return [{text: 'Series'}];
+      if (selector === '#sr_pub') return [{text: 'Series'}];
+      if (selector === 'div.f_left.paginator a, div.f_left.paginator .thispage') return [{text: '2', attributes: {}}];
+      if (selector === 'a[data-chid]') return (html === '1' ? ['10', '20'] : ['20', '30']).map(id => ({text: 'Chapter ' + id, attributes: {'data-chid': id}}));
+      return [];
+    }},
+  });
+  const detail = await source.getComic({comicId: '1'});
+  assert.deepEqual(JSON.parse(JSON.stringify(detail.chapters)).map(chapter => chapter.id), ['10', '20', '30']);
+  assert.equal(requests.length, 2);
+  assert.equal(source.getChapters, undefined);
+  assert.equal(detail.readingMode, 'chapters');
+});
 
 function favoriteSource(respond) {
   const requests = [];

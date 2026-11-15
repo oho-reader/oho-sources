@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const legacy = ['tags', 'subtitle', 'footer', 'badge', 'rating', 'listSubtitleTagGroups', 'listHiddenTagGroups'];
-const hooks = ['getComic', 'getHome', 'search', 'getList', 'getFavoriteComics'];
+const hooks = ['getComic', 'getRecommendations', 'getHome', 'search', 'getList', 'getFavoriteComics'];
 function validateDeclaration(source) {
   const d = source.display;
   assert.ok(d && d.fields && d.list && Array.isArray(d.detail) && d.capabilities);
@@ -68,10 +68,11 @@ function validateComic(source, comic, hook) {
       }
     }
   }
-  for (const related of comic.related || []) validateComic(source, related, source.getList ? 'getList' : 'getComic');
+  assert.ok(!('related' in comic), 'Recommendations must use getRecommendations');
 }
 function validateSource(source) {
   validateDeclaration(source);
+  assert.equal(source.getChapters, undefined, 'Directory belongs in getComic');
   for (const hook of hooks) {
     if (!source[hook]) continue;
     const original = source[hook];
@@ -79,6 +80,18 @@ function validateSource(source) {
       const response = await original.call(source, args);
       const comics = hook === 'getComic' ? [response] : hook === 'getHome' ? response.sections.flatMap(section => section.comics) : response.items;
       for (const comic of comics) validateComic(source, comic, hook);
+      if (hook === 'getComic') {
+        if ((response.readingMode || source.readingMode || 'chapters') === 'chapters') {
+          assert.ok(Array.isArray(response.chapters), 'Detail requires a complete directory');
+          const ids = new Set(); let order = -Infinity;
+          for (const chapter of response.chapters) {
+            assert.ok(typeof chapter.id === 'string' && chapter.id && !ids.has(chapter.id));
+            assert.ok(typeof chapter.title === 'string' && chapter.title.trim());
+            assert.ok(Number.isFinite(chapter.order) && chapter.order >= order);
+            ids.add(chapter.id); order = chapter.order;
+          }
+        } else assert.ok(!('chapters' in response), 'Gallery omits chapters');
+      }
       return response;
     };
   }

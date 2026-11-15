@@ -53,6 +53,33 @@ function category(id) {
   return { id, name: "Folder", search: "", archives: [archive, tank] };
 }
 
+test('LANraragi detail reuses archive metadata to build its complete directory', async () => {
+  const {source, requests} = loadSource(() => ({status: 200, body: {
+    arcid: archive, title: 'Archive', tags: '', pagecount: 4,
+    toc: [{page: 3, name: 'Second'}, {page: 1, name: 'First'}],
+  }}));
+  const detail = await source.getComic({comicId: archive});
+  assert.deepEqual(json(detail.chapters).map(chapter => chapter.id), ['p1', 'p3']);
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].url.endsWith('/metadata'));
+  assert.equal(source.getChapters, undefined);
+});
+
+test('LANraragi detail reuses Tankoubon full metadata with stable archive-qualified chapters', async () => {
+  const {source, requests} = loadSource(() => ({status: 200, body: {result: {
+    id: tank, name: 'Tank', tags: '', archives: [archive, otherArchive],
+    full_data: [
+      {arcid: archive, title: 'First archive', pagecount: 4, toc: [{page: 1, name: 'First'}, {page: 3, name: 'Second'}]},
+      {arcid: otherArchive, title: 'Other archive', pagecount: 2},
+    ],
+  }}}));
+  const detail = await source.getComic({comicId: tank});
+  assert.deepEqual(json(detail.chapters).map(chapter => chapter.id), [archive + ':p1', archive + ':p3', otherArchive + ':main']);
+  assert.equal(detail.chapters[0].group.id, archive);
+  assert.equal(detail.chapters[2].group.id, otherArchive);
+  assert.equal(requests.length, 1);
+});
+
 test("LANraragi reads exact archive and Tankoubon memberships without scanning folders", async () => {
   const { source, requests } = loadSource(({ url }) => ({
     status: 200,

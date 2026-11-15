@@ -217,7 +217,7 @@ async function wnAuthBase() {
     throw wnError("loginRequired", "请先登录紳士漫畫");
   return base;
 }
-// List snapshots and context-bound directory cursors
+// List snapshots and context-bound thumbnail cursors
 async function wnPages(html) {
   let total = 1;
   for (const node of await wnSelect(
@@ -258,7 +258,7 @@ function wnAlbumPath(value, base) {
   return path;
 }
 function wnCursor(cursor, base, id, kind) {
-  if (cursor == null) return { page: 1, offset: 0, seen: [] };
+  if (cursor == null) return { page: 1, offset: 0 };
   let data;
   try {
     data = JSON.parse(cursor);
@@ -275,18 +275,10 @@ function wnCursor(cursor, base, id, kind) {
     data.offset < 0
   )
     throw wnError("invalidData", "分页标记已失效");
-  const seen = data.seen || [];
-  if (
-    !Array.isArray(seen) ||
-    seen.some((value) => typeof value !== "string" || !/^\d{1,24}$/.test(value)) ||
-    new Set(seen).size !== seen.length ||
-    (kind === "chapters" && seen.length !== data.offset)
-  )
-    throw wnError("invalidData", "分页标记已失效");
-  return { page: wnPage(data.page), offset: data.offset, seen };
+  return { page: wnPage(data.page), offset: data.offset };
 }
-function wnNext(base, id, page, offset, kind, seen) {
-  return JSON.stringify({ base, id, page, offset, kind, ...(seen ? { seen } : {}) });
+function wnNext(base, id, page, offset, kind) {
+  return JSON.stringify({ base, id, page, offset, kind });
 }
 function wnDetailPath(id, page = 1) {
   return `/photos-index-page-${page}-aid-${wnId(id)}.html?order=asc&mode=list`;
@@ -732,42 +724,40 @@ defineSource({
       .replace(/^(?:簡介|简介)\s*[：:]\s*/, "")
       .trim();
     const cover = await wnAttr(html, "div.userwrap > div.asTB > div.asTBcell.uwthumb > img", "src");
+    const chapters = [];
+    if (series) {
+      const seen = new Set();
+      const totalPages = await wnPages(html);
+      if (totalPages > 1000) throw wnError("limitExceeded", "章节目录过大");
+      let bytes = 0;
+      for (let page = 1; page <= totalPages; page++) {
+        const pageHtml = page === 1 ? html : await wnRequest(base, wnDetailPath(comicId, page));
+        if (await wnPages(pageHtml) !== totalPages)
+          throw wnError("invalidData", "章节目录已改变，请刷新");
+        let added = 0;
+        for (const node of await wnSelect(pageHtml, "a[data-chid]")) {
+          const id = wnId(node.attributes["data-chid"]);
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const chapter = { id, title: node.text.trim() || id, order: chapters.length + 1 };
+          bytes += 128 + JSON.stringify(chapter).length * 2;
+          if (chapters.length >= 10000 || bytes > 4 * 1024 * 1024)
+            throw wnError("limitExceeded", "章节目录过大");
+          chapters.push(chapter);
+          added++;
+        }
+        if (!added && (page === 1 || page < totalPages))
+          throw wnError("invalidData", "章节目录为空或重复");
+      }
+    }
     return {
       id: wnId(comicId),
       title,
       readingMode: series ? "chapters" : "gallery",
+      ...(series ? { chapters } : {}),
       fields: packDisplayFields("getComic", values),
       description: description || null,
       ...(cover ? { coverUrl: wnMedia(cover, base) } : {}),
-    };
-  },
-  async getChapters({ comicId, cursor = null }) {
-    const base = await wnBase();
-    const id = wnId(comicId);
-    const { page, offset, seen: previous } = wnCursor(cursor, base, id, "chapters");
-    const html = await wnRequest(base, wnDetailPath(id, page));
-    const seen = new Set(previous);
-    const items = [];
-    for (const node of await wnSelect(html, "a[data-chid]")) {
-      const chapter = wnId(node.attributes["data-chid"]);
-      if (seen.has(chapter)) continue;
-      seen.add(chapter);
-      items.push({
-        id: chapter,
-        title: node.text.trim() || chapter,
-        order: offset + items.length + 1,
-      });
-    }
-    const totalPages = await wnPages(html);
-    if (!items.length && (page === 1 || page < totalPages))
-      throw wnError("invalidData", "章节目录为空或重复");
-    return {
-      items,
-      totalPages,
-      nextCursor:
-        items.length && page < totalPages
-          ? wnNext(base, id, page + 1, offset + items.length, "chapters", [...seen])
-          : null,
     };
   },
   async getGallery({ comicId }) {

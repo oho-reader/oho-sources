@@ -66,7 +66,7 @@ function rememberTags(tags) {
   }
   while (tagDictionary.size > 2048) tagDictionary.delete(tagDictionary.keys().next().value);
 }
-async function comicsFromApi(items) {
+async function comicsFromApi(items, hook = "getList") {
   const missing = new Set();
   for (const item of items) {
     if (Array.isArray(item.tags)) rememberTags(item.tags);
@@ -88,7 +88,7 @@ async function comicsFromApi(items) {
   } catch (_) {
     await oho.log("nhentai: optional tag lookup unavailable");
   }
-  return items.map(item => fromApi(item));
+  return items.map(item => fromApi(item, hook));
 }
 // Validation and authenticated API requests
 function fail(code, message) {
@@ -389,7 +389,7 @@ async function htmlRequest(path) {
     fail("invalidData", "网站返回空页面");
   return response.body;
 }
-async function htmlComic(node) {
+async function htmlComic(node, hook = "getList") {
   const a = await first(node.html, "a[href]");
   const match = /^\/(?:g)\/([1-9]\d*)\/?$/.exec(a?.attributes.href || "");
   if (!match) return null;
@@ -409,7 +409,7 @@ async function htmlComic(node) {
     title: name,
 
     coverUrl: mediaUrl(img?.attributes["data-src"] || img?.attributes.src, true),
-    fields: packDisplayFields("getList", fieldsFromTags(language ? [{type: "language", id: language.id, name: language.name}] : [])),
+    fields: packDisplayFields(hook, fieldsFromTags(language ? [{type: "language", id: language.id, name: language.name}] : [])),
 
   };
 }
@@ -446,8 +446,7 @@ function metadata(comic, data) {
   if (uploaded) comic.fields.uploaded = {state: "value", items: [{text: uploaded.slice(0, 10)}]};
   return comic;
 }
-async function htmlDetail(id) {
-  const html = await htmlRequest("/g/" + id + "/");
+async function htmlDetail(id, html) {
   const mainTitle = await text(html, "h1.title");
   const secondaryTitle = await text(html, "h2.title");
   if (!mainTitle && !secondaryTitle) fail("invalidData", "未找到作品详情");
@@ -462,16 +461,28 @@ async function htmlDetail(id) {
   if (count) values.pages = {state: "value", items: [{text: count + "P"}]};
   if (secondaryTitle && mainTitle !== secondaryTitle && mainTitle)
     values.originalTitle = {state: "value", items: [{text: mainTitle}]};
-  const related = (
-    await pool(await select(html, "#related-container .gallery, #related .gallery"), htmlComic)
-  ).filter(Boolean);
   return {
     id,
     title: secondaryTitle || mainTitle,
     coverUrl: mediaUrl(image?.attributes["data-src"] || image?.attributes.src, true),
     fields: packDisplayFields("getComic", values),
-    related,
   };
+}
+// Coalesce only overlapping requests; every completed detail refresh stays fresh.
+const detailLoads = new Map();
+function detailData(id) {
+  if (!detailLoads.has(id)) {
+    const pending = (async () => {
+      try { return { data: await galleryData(id, { include: "related,favorite" }) }; }
+      catch (error) {
+        if (!["requestFailed", "invalidData", "networkError", "timeout", "verificationRequired"].includes(error.code))
+          throw error;
+        return { html: await htmlRequest("/g/" + id + "/") };
+      }
+    })().finally(() => { if (detailLoads.get(id) === pending) detailLoads.delete(id); });
+    detailLoads.set(id, pending);
+  }
+  return detailLoads.get(id);
 }
 async function galleryData(id, params = {}) {
   const data = await apiRequest("/galleries/" + comicId(id), params);
@@ -652,6 +663,7 @@ const display = {
     "uploaded"
   ],
   "capabilities": {
+    "getRecommendations": ["author", "team", "category", "language", "series", "characters", "content", "originalTitle"],
     "getHome": [
       "author",
       "team",
@@ -801,25 +813,17 @@ defineSource({
   },
   async getComic({ comicId: id }) {
     id = comicId(id);
-    let data;
-    try {
-      data = await galleryData(id, { include: "related,favorite" });
-    } catch (error) {
-      if (
-        ![
-          "requestFailed",
-          "invalidData",
-          "networkError",
-          "timeout",
-          "verificationRequired",
-        ].includes(error.code)
-      )
-        throw error;
-      return htmlDetail(id);
-    }
-    const comic = metadata(fromApi(data, "getComic"), data);
-    comic.related = Array.isArray(data.related) ? await comicsFromApi(data.related) : [];
-    return comic;
+    const result = await detailData(id);
+    return result.html !== undefined ? htmlDetail(id, result.html)
+      : metadata(fromApi(result.data, "getComic"), result.data);
+  },
+  async getRecommendations({ comicId: id }) {
+    id = comicId(id);
+    const result = await detailData(id);
+    const items = result.html !== undefined
+      ? (await pool(await select(result.html, "#related-container .gallery, #related .gallery"), node => htmlComic(node, "getRecommendations"))).filter(Boolean)
+      : Array.isArray(result.data.related) ? await comicsFromApi(result.data.related, "getRecommendations") : [];
+    return { items };
   },
   async getGallery({ comicId: id }) {
     const data = await galleryData(id);

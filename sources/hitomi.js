@@ -580,6 +580,17 @@ function detailFields(data) {
   }
   return result;
 }
+const detailLoads = new Map();
+function freshGallery(comicId) {
+  const id = idOf(comicId);
+  if (!detailLoads.has(id)) {
+    const pending = gallery(id, true).finally(() => {
+      if (detailLoads.get(id) === pending) detailLoads.delete(id);
+    });
+    detailLoads.set(id, pending);
+  }
+  return detailLoads.get(id);
+}
 async function gallery(comicId, fresh = false) {
   const id = idOf(comicId);
   let cached = galleryCache.get(id);
@@ -638,10 +649,10 @@ async function select(html, css) {
   if (/^\s*<(?:td|th)\b/i.test(html)) html = "<table><tbody><tr>" + html + "</tr></tbody></table>";
   return oho.html.select(html, css);
 }
-async function summary(gid) {
+async function summary(gid, hook = "getList") {
   const id = idOf(gid),
     response = await request("galleryblock/" + id + ".html");
-  if (response.status === 404) return detailSummary(await gallery(id));
+  if (response.status === 404) return detailSummary(await gallery(id), hook);
   const html = response.body;
   const [titles, images, artists, rows, labels] = await Promise.all([
     select(html, "h1.lillie > a"),
@@ -692,12 +703,12 @@ async function summary(gid) {
 
     coverUrl: hash ? thumbnail(hash, true) : null,
 
-    fields: packDisplayFields("getList", fields),
+    fields: packDisplayFields(hook, fields),
     description: null,
   };
 }
-async function summaries(ids) {
-  return pool(ids, summary);
+async function summaries(ids, hook = "getList") {
+  return pool(ids, id => summary(id, hook));
 }
 // Image routing: parse the known grammar without executing remote scripts.
 function parseRouting(script) {
@@ -841,6 +852,7 @@ const display = {
     "uploaded"
   ],
   "capabilities": {
+    "getRecommendations": ["author", "team", "category", "language", "series", "characters", "female", "male", "content"],
     "search": [
       "author",
       "team",
@@ -965,15 +977,14 @@ defineSource({
     fail("未知列表", "unsupported");
   },
   async getComic({ comicId }) {
-    const data = await gallery(comicId, true),
-      result = detailSummary(data, "getComic");
+    return detailSummary(await freshGallery(comicId), "getComic");
+  },
+  async getRecommendations({ comicId }) {
+    const data = await freshGallery(comicId);
     const related = [...new Set((data.related || []).map(idOf))]
       .filter((id) => id !== String(data.id))
       .slice(0, 25);
-    return {
-      ...result,
-      related: await summaries(related),
-    };
+    return { items: await summaries(related, "getRecommendations") };
   },
   async getGallery({ comicId }) {
     const data = await gallery(comicId);

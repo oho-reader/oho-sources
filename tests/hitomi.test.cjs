@@ -83,6 +83,24 @@ function loadSource({
   return source;
 }
 
+test('overlapping detail and recommendations share fresh metadata without coupling failures', async () => {
+  let requests = 0;
+  const source = loadSource({
+    onGallery: () => requests++,
+    gallery: id => ({id: Number(id), title: 'Comic', type: 'manga', files: [], related: ['invalid']}),
+  });
+  const [detail, recommendations] = await Promise.allSettled([
+    source.getComic({comicId: '1'}), source.getRecommendations({comicId: '1'}),
+  ]);
+  assert.equal(requests, 1);
+  assert.equal(detail.status, 'fulfilled');
+  assert.equal(detail.value.related, undefined);
+  assert.equal(detail.value.chapters, undefined);
+  assert.equal(recommendations.status, 'rejected');
+  await source.getComic({comicId: '1'});
+  assert.equal(requests, 2);
+});
+
 test("details clear the description while retaining category and upload time", async () => {
   const comic = await loadSource().getComic({ comicId: "1" });
   assert.equal(comic.description, null);

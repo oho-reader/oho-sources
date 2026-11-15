@@ -4,7 +4,7 @@ const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
 
-function loadSource(pages) {
+function loadSource(pages, {detail = {}, onRequest = () => {}} = {}) {
   let source;
   runInNewContext(readFileSync(`${__dirname}/../sources/nhentai.js`, "utf8"), {
     defineSource(value) {
@@ -34,12 +34,14 @@ function loadSource(pages) {
       },
       http: {
         async request() {
+          onRequest();
           return {
             status: 200,
             body: JSON.stringify({
               id: 1,
               title: { pretty: "Gallery" },
               pages,
+              ...detail,
             }),
           };
         },
@@ -48,6 +50,22 @@ function loadSource(pages) {
   });
   return source;
 }
+
+test('overlapping gallery detail and recommendations share one fresh metadata read', async () => {
+  let requests = 0;
+  const source = loadSource([], {onRequest: () => requests++, detail: {
+    related: [{id: 2, title: {pretty: 'Related'}, tags: []}],
+  }});
+  const [detail, recommendations] = await Promise.all([
+    source.getComic({comicId: '1'}), source.getRecommendations({comicId: '1'}),
+  ]);
+  assert.equal(requests, 1);
+  assert.equal(detail.related, undefined);
+  assert.equal(detail.chapters, undefined);
+  assert.equal(recommendations.items[0].id, '2');
+  await source.getComic({comicId: '1'});
+  assert.equal(requests, 2);
+});
 
 test("gallery descriptor budget rejects large paths even below the page-count limit", async () => {
   const source = loadSource(

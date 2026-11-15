@@ -42,11 +42,11 @@
  * Capabilities MUST list exactly the implemented comic-returning hooks and the field IDs each
  * hook MAY observe. Unsupported fields MUST report unavailable, even if a fallback/cache has them.
  * Each endpoint variant may provide fewer values. Verify actual responses; fixtures are not evidence
- * of endpoint availability. Related uses getList capabilities if present, otherwise getComic.
+ * of endpoint availability. Recommendations declare their own getRecommendations capabilities.
  * A field can be available in an API response without being placed in that response's list slots.
  * Declarations are persisted separately from content; source removal retains the last valid plan.
  * Updating a plan reprojects saved values without executing source code or accessing its database.
- * @typedef {{fields: {[id: string]: DisplayField}, list: DisplayListPlan, detail: string[], capabilities: {getComic: string[], getHome?: string[], search?: string[], getList?: string[], getFavoriteComics?: string[]}}} Display
+ * @typedef {{fields: {[id: string]: DisplayField}, list: DisplayListPlan, detail: string[], capabilities: {getComic: string[], getHome?: string[], search?: string[], getList?: string[], getFavoriteComics?: string[], getRecommendations?: string[]}}} Display
  */
 /** @typedef {{text: string, translation?: {namespace: string, name: string}, query?: string, target?: Target}} DisplayTextItem */
 /** @typedef {{value: number, max: number, count?: number}} DisplayRatingItem */
@@ -99,7 +99,7 @@
  * @property {string | null} [coverUrl] HTTP(S) URL.
  * @property {string | null} [description]
  * @property {string | null} [status] Website status text.
- * @property {Comic[] | null} [related] Same-source recommendations, projected using getList capabilities if present.
+ * @property {Chapter[]} [chapters] getComic only: complete ascending directory, required in chapters mode; omit in gallery mode. Fetch all website directory pages internally; never truncate. Directories are transient, not saved list metadata.
  * @property {string | null} [addedAt] Favorites only: real server date with timezone.
  * @property {string} [favoriteId] Favorites only: stable source-owned record ID, unique within a folder. Defaults to id. Repeated comics require distinct record IDs; navigation and local favorites still use id.
  */
@@ -149,7 +149,6 @@
  * @property {number} order Finite, ascending across all batches; stable ties. First item starts reading.
  * @property {{id: string, title: string}} [group] One level; consistent title per ID, first-seen group order.
  */
-/** @typedef {{items: Chapter[], nextCursor: string | null, totalPages?: number}} ChapterPage */
 /** @typedef {{id: string, [key: string]: Json}} ReadingPage Stable unique ID plus source-defined data. */
 /**
  * IDs alone must reconstruct pages after restart; do not depend on earlier directory calls.
@@ -247,7 +246,10 @@
 
 /**
  * All hooks are optional unless marked required. Omit unsupported features, not just their UI.
- * Both reading modes may coexist; chapter hooks must always be paired.
+ * Both reading modes may coexist. getComic returns the complete directory for chapters mode.
+ * The App folds long directories for display; it does not request directory continuation pages.
+ * Recommendations load independently in parallel with getComic. Throw on failure so the App
+ * shows a section error and retry; return items:[] only for a successful empty result.
  * @typedef {Object} Source
  * @property {Display} display Required declarative field definitions, list/detail plans and hook capabilities.
  * @property {ReadingMode} [readingMode] Default chapters.
@@ -260,7 +262,7 @@
  * @property {ExploreEntry[]} [explore] Requires getList.
  * @property {Favorites} [favorites] Requires both favorites read hooks.
  * @property {(args: {comicId: string}) => Awaitable<Comic>} getComic Required.
- * @property {(args: {comicId: string, cursor: string | null}) => Awaitable<ChapterPage>} [getChapters] Required in chapters mode. Empty batch must end pagination.
+ * @property {(args: {comicId: string}) => Awaitable<{items: Comic[]}>} [getRecommendations] Optional same-source recommendations; declare display capabilities for this hook. No pagination.
  * @property {(args: {comicId: string, chapterId: string}) => Awaitable<ReadingUnit>} [getChapter] Required in chapters mode.
  * @property {(args: {comicId: string}) => Awaitable<ReadingUnit>} [getGallery] Required in gallery mode.
  * @property {(args: ImageArgs) => Awaitable<ImageRequest>} resolveImage Required; called on demand for online reading and downloads.

@@ -46,6 +46,25 @@ function loadSource(respond, initialStorage = []) {
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
+test('detail includes sorted chapters and overlapping recommendations share one album read', async () => {
+  let requests = 0;
+  const source = loadSource(url => {
+    assert.equal(url.pathname, '/album'); requests++;
+    return {id: '123', name: 'Comic', series: [{id: '125', name: 'Second', sort: 2}, {id: '124', name: 'First', sort: 1}],
+      related_list: [{id: '456', name: 'Related'}]};
+  });
+  const [detail, recommendations] = await Promise.all([
+    source.getComic({comicId: '123'}), source.getRecommendations({comicId: '123'}),
+  ]);
+  assert.equal(requests, 1);
+  assert.deepEqual(plain(detail.chapters).map(chapter => chapter.id), ['124', '125']);
+  assert.equal(detail.related, undefined);
+  assert.equal(source.getChapters, undefined);
+  assert.equal(recommendations.items[0].id, '456');
+  await source.getComic({comicId: '123'});
+  assert.equal(requests, 2, 'Completed album reads must not become a detail cache');
+});
+
 for (const value of [0, 12, "1.2万"]) {
   test(`detail formats numeric and website counters without losing ${value}`, async () => {
     const source = loadSource(url => {

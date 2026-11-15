@@ -43,9 +43,11 @@ function loadSource(respond, loggedIn = true) {
       http: {
         async request(request) {
           requests.push(request);
+          const data = await respond(request);
           return {
             status: 200,
-            body: JSON.stringify({ code: 200, data: respond(request) }),
+            body: JSON.stringify({ code: 200, data: request.url.includes('/eps?') && !Object.hasOwn(data, 'eps')
+              ? {eps: {pages: 1, docs: [{order: 1, title: 'Chapter'}]}} : data }),
           };
         },
       },
@@ -67,6 +69,39 @@ function comic(overrides = {}) {
   };
 }
 
+test('detail starts metadata and complete directory together, without requesting recommendations', async () => {
+  let release;
+  const gate = new Promise(resolve => {release = resolve;});
+  const {source, requests} = loadSource(async ({url}) => {
+    await gate;
+    return url.includes('/eps?') ? {eps: {pages: 1, docs: [{order: 3, title: 'Chapter'}]}} : {comic: comic()};
+  });
+  const pending = source.getComic({comicId});
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.some(({url}) => url.endsWith('/' + comicId)));
+  assert.ok(requests.some(({url}) => url.includes('/eps?')));
+  assert.ok(!requests.some(({url}) => url.endsWith('/recommendation')));
+  release();
+  const detail = await pending;
+  assert.equal(detail.chapters[0].id, '3');
+  assert.equal(detail.related, undefined);
+  assert.equal(source.getChapters, undefined);
+});
+
+test('recommendation failures propagate independently and retries do not reload details', async () => {
+  let fail = true;
+  const {source, requests} = loadSource(({url}) => {
+    if (!url.endsWith('/recommendation')) throw new Error('Unexpected mandatory data request');
+    if (fail) { const error = new Error('Unavailable'); error.code = 'networkError'; throw error; }
+    return {comics: []};
+  });
+  await assert.rejects(source.getRecommendations({comicId}), {code: 'networkError'});
+  fail = false;
+  assert.equal((await source.getRecommendations({comicId})).items.length, 0);
+  assert.equal(requests.length, 2);
+});
+
 for (const count of [0, 17, undefined, -1, "12", 1.5]) {
   test(`detail exposes validated comment count (${count}) without a display metadata field`, async () => {
     const { source } = loadSource(({ url }) => url.endsWith("/recommendation")
@@ -74,7 +109,10 @@ for (const count of [0, 17, undefined, -1, "12", 1.5]) {
       : { comic: comic({ commentsCount: count, _creator: { name: "Uploader" } }) });
     const result = JSON.parse(JSON.stringify(await source.getComic({ comicId })));
     assert.equal(result.commentCount, Number.isSafeInteger(count) && count >= 0 ? count : null);
-    assert.equal(result.related[0].commentCount, result.commentCount);
+    const recommended = await source.getRecommendations({comicId});
+    assert.equal(recommended.items[0].commentCount, result.commentCount);
+    assert.equal(result.related, undefined);
+    assert.equal(result.chapters.length, 1);
     assert.equal(result.tags, undefined);
     assert.equal(result.fields.pages.items[0].text, "42P");
     assert.equal(result.likesCount, 12);
@@ -164,7 +202,7 @@ test("translation team is detail-only and authors have subtitle placement", asyn
   assert.equal(source.display.fields.author.role, "author");
   assert.ok(source.display.detail.includes("team"));
   assert.ok(!Object.values(source.display.list).flat().includes("team"));
-  const snapshots = [...detail.related];
+  const snapshots = [...(await source.getRecommendations({comicId})).items];
   for (const target of [{kind: "latest"}, {kind: "random"}, {kind: "ranking", period: "H24"}])
     snapshots.push(...(await source.getList({target, page: 1})).items);
   snapshots.push(...(await source.search({query: "fixture", page: 1})).items);
@@ -213,25 +251,25 @@ test("chapter accumulation rejects oversized descriptors without returning parti
 });
 
 test("excessive API pagination is rejected after the first response", async () => {
-  const { source, requests } = loadSource(() => ({
+  const { source, requests } = loadSource(({url}) => url.includes('/eps?') ? {
     eps: { pages: 1001, docs: [] },
-  }));
-  await assert.rejects(source.getChapters({ comicId }), {
+  } : {comic: comic()});
+  await assert.rejects(source.getComic({ comicId }), {
     code: "limitExceeded",
   });
-  assert.equal(requests.length, 1);
+  assert.equal(requests.filter(request => request.url.includes('/eps?')).length, 1);
 });
 
 test("chapter directory remains sorted by original episode order", async () => {
-  const { source } = loadSource(({ url }) => ({
+  const { source } = loadSource(({ url }) => url.includes('/eps?') ? {
     eps: {
       pages: 2,
       docs: [{ order: url.endsWith("1") ? 7 : 2, title: "Episode" }],
     },
-  }));
-  const result = await source.getChapters({ comicId });
+  } : {comic: comic()});
+  const result = await source.getComic({ comicId });
   assert.deepEqual(
-    Array.from(result.items, (item) => item.id),
+    Array.from(result.chapters, (item) => item.id),
     ["2", "7"],
   );
 });

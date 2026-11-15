@@ -76,14 +76,15 @@ test('declarations reject duplicate placement, type mismatch and unknown capabil
   }
 });
 
-test('related comics cannot use the detail-only field authority', () => {
+test('recommendations declare their own field authority and details reject embedded recommendations', () => {
   const source = load('picacg');
   const result = unavailable(source);
-  result.related = [unavailable(source)];
-  result.related[0].fields.pages = {state: 'value', items: [{text: '42P'}]};
-  validateComic(source, result, 'getComic');
-  result.related[0].fields.team = {state: 'value', items: [{text: 'Team', query: 'team'}]};
-  assert.throws(() => validateComic(source, result, 'getComic'));
+  result.fields.pages = {state: 'value', items: [{text: '42P'}]};
+  validateComic(source, result, 'getRecommendations');
+  result.fields.team = {state: 'value', items: [{text: 'Team', query: 'team'}]};
+  assert.throws(() => validateComic(source, result, 'getRecommendations'));
+  const detail = unavailable(source); detail.related = [];
+  assert.throws(() => validateComic(source, detail, 'getComic'));
 });
 
 test('template implements the complete protocol for all comic-returning hooks', async () => {
@@ -93,7 +94,7 @@ test('template implements the complete protocol for all comic-returning hooks', 
   for (const hook of Object.keys(source.display.capabilities)) {
     const response = await source[hook]({comicId: 'demo', query: 'demo', page: 1, folderId: 'demo', target: {kind: 'latest'}});
     const comics = hook === 'getComic' ? [response] : hook === 'getHome' ? response.sections.flatMap(section => section.comics) : response.items;
-    assert.ok(comics.length);
+    if (hook !== 'getRecommendations') assert.ok(comics.length);
     for (const comic of comics) validateComic(source, comic, hook);
   }
   const detail = await source.getComic({comicId: 'demo'});

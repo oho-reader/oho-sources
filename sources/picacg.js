@@ -510,6 +510,7 @@ const display = {
   detail: ["author", "team", "categories", "content", "pages", "updated", "uploader"],
   capabilities: {
     getList: ["author", "categories", "content", "pages"],
+    getRecommendations: ["author", "categories", "content", "pages"],
     search: ["author", "categories", "content"],
     getComic: ["author", "team", "categories", "content", "pages", "updated", "uploader"],
     getFavoriteComics: ["author", "categories", "content", "pages"],
@@ -675,25 +676,26 @@ defineSource({
   async getComic({ comicId }) {
     const id = picaId(comicId),
       config = await picaConfig();
-    const data = picaObject((await picaRead(config, "comics/" + id)).comic);
+    const [response, chapters] = await Promise.all([
+      picaRead(config, "comics/" + id),
+      picaEpisodes(config, id),
+    ]);
+    const data = picaObject(response.comic);
     const comic = picaComic(data, "getComic");
     if (comic.id !== id) throw picaError("invalidData", "哔咔漫画编号不匹配");
-    const related = picaArray(
-      (await picaRead(config, "comics/" + id + "/recommendation")).comics,
-    ).map(item => picaComic(item, "getList"));
     return {
       ...comic,
       likesCount: picaLikesCount(data),
       isLiked: data.isLiked === true,
       description: typeof data.description === "string" ? data.description : null,
-      related,
+      chapters,
     };
   },
-  async getChapters({ comicId, cursor = null }) {
-    if (cursor !== null) throw picaError("invalidData", "哔咔目录没有后续游标");
-    const id = picaId(comicId),
-      config = await picaConfig();
-    return { items: await picaEpisodes(config, id), nextCursor: null };
+  async getRecommendations({ comicId }) {
+    const id = picaId(comicId), config = await picaConfig();
+    return { items: picaArray(
+      (await picaRead(config, "comics/" + id + "/recommendation")).comics,
+    ).map(item => picaComic(item, "getRecommendations")) };
   },
   async getChapter({ comicId, chapterId }) {
     const id = picaId(comicId);

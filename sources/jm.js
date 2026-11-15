@@ -490,8 +490,25 @@ function jmSort(filters, fallback = "mr") {
   if (!JM_SORTS.some((item) => item.value === sort)) throw jmError("invalidData", "无效的 JM 排序");
   return sort;
 }
-async function jmAlbum(comicId) {
-  return jmObject(await jmApi("/album?id=" + jmId(comicId)));
+// Share overlapping detail/recommendation reads, never retain completed albums.
+const jmAlbums = new Map();
+function jmAlbum(comicId) {
+  const id = jmId(comicId);
+  if (!jmAlbums.has(id)) {
+    const pending = jmApi("/album?id=" + id).then(jmObject)
+      .finally(() => { if (jmAlbums.get(id) === pending) jmAlbums.delete(id); });
+    jmAlbums.set(id, pending);
+  }
+  return jmAlbums.get(id);
+}
+function jmChapters(data, id) {
+  const series = jmArray(data.series || []).slice()
+    .sort((a, b) => Number(a.sort) - Number(b.sort));
+  return series.length ? series.map((e, index) => ({
+    id: jmId(e.id),
+    title: typeof e.name === "string" && e.name.trim() ? e.name.trim() : "第" + (index + 1) + "话",
+    order: index + 1,
+  })) : [{ id, title: "第1话", order: 1 }];
 }
 async function jmState(comicId) {
   await jmRequireLogin();
@@ -607,6 +624,7 @@ const display = {
     getHome: ["author", "categories"],
     search: ["author", "categories"],
     getList: ["author", "categories"],
+    getRecommendations: ["author", "categories"],
     getComic: ["author", "categories", "content", "works", "characters", "updated", "views"],
     getFavoriteComics: ["author", "categories"],
   },
@@ -894,13 +912,12 @@ defineSource({
   },
   async getComic({ comicId }) {
     const id = jmId(comicId);
-    const host = await jmImageHost();
-    const data = await jmAlbum(id);
+    const [host, data] = await Promise.all([jmImageHost(), jmAlbum(id)]);
     return {
       ...jmComic({...data, id}, host, "getComic"),
       likesCount: jmCount(data.likes),
       isLiked: jmFlag(data.liked) ?? false,
-      related: jmArray(data.related_list || []).map(item => jmComic(item, host, "getList")),
+      chapters: jmChapters(data, id),
     };
   },
   async setLike({ comicId, isLiked }) {
@@ -914,28 +931,10 @@ defineSource({
     const data = jmObject(await jmRead("/album?id=" + id));
     return {isLiked: jmFlag(data.liked) ?? isLiked, likesCount: jmCount(data.likes)};
   },
-  async getChapters({ comicId, cursor }) {
+  async getRecommendations({ comicId }) {
     const id = jmId(comicId);
-    if (cursor !== undefined && cursor !== null)
-      throw jmError("invalidData", "JM 目录没有后续分页");
-    const data = await jmAlbum(id);
-    const series = jmArray(data.series || [])
-      .slice()
-      .sort((a, b) => Number(a.sort) - Number(b.sort));
-    return {
-      items: series.length
-        ? series.map((e, index) => ({
-            id: jmId(e.id),
-            title:
-              typeof e.name === "string" && e.name.trim()
-                ? e.name.trim()
-                : "第" + (index + 1) + "话",
-            order: index + 1,
-          }))
-        : [{ id, title: "第1话", order: 1 }],
-      nextCursor: null,
-      totalPages: 1,
-    };
+    const [host, data] = await Promise.all([jmImageHost(), jmAlbum(id)]);
+    return { items: jmArray(data.related_list || []).map(item => jmComic(item, host, "getRecommendations")) };
   },
   async getChapter({ comicId, chapterId }) {
     jmId(comicId);

@@ -58,6 +58,7 @@ const display = {
   detail: ["author", "team", "genre", "language", "pages", "likes", "updated", "rating"],
   capabilities: {
     getComic: ["author", "team", "genre", "language", "pages", "likes", "updated", "rating"],
+    getRecommendations: ["author", "genre", "language", "likes"],
     // These endpoints do not provide pages. Never clear saved pages or fetch
     // details to fill the list; every list response still declares pages unavailable.
     search: ["author", "genre", "language", "likes"],
@@ -164,14 +165,19 @@ defineSource({
 
   async getComic({ comicId }) {
     requireComic(comicId);
-    return { ...demoComic("getComic"), description: "Replace demo data with website parsing.", status: "ongoing", related: [] };
+    // Fetch detail and ALL directory pages here, concurrently when independent.
+    // Chapters are complete, ascending, with finite order and stable unique IDs.
+    // Gallery-mode details omit chapters; never load body images for this hook.
+    return { ...demoComic("getComic"), description: "Replace demo data with website parsing.", status: "ongoing",
+      chapters: [{ id: "main", title: "Chapter 1", order: 1,
+        group: { id: "main", title: "Main story" } }] };
   },
 
-  // Chapters: ascending finite order across batches, stable unique IDs; empty batch ends pagination.
-  async getChapters({ comicId, cursor }) {
+  // Optional: the App loads this independently alongside details. Throw on failure;
+  // the section shows its own error/retry without blocking reading. [] means no recommendations.
+  async getRecommendations({ comicId }) {
     requireComic(comicId);
-    return { items: [{ id: "main", title: "Chapter 1", order: 1,
-      group: { id: "main", title: "Main story" } }], nextCursor: null };
+    return { items: [] };
   },
 
   async getChapter({ comicId, chapterId }) {
