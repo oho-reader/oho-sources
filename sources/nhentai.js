@@ -329,6 +329,9 @@ function fromApi(item, hook = "getList") {
   return {
     id,
     title: String(name),
+    ...(hook === "getComic" ? {
+      detailSubtitle: title.english && title.english !== name ? String(title.english) : null,
+    } : {}),
     coverUrl: mediaUrl(item.cover || item.thumbnail, true),
     fields: packDisplayFields(hook, values),
 
@@ -464,6 +467,7 @@ async function htmlDetail(id, html) {
   return {
     id,
     title: secondaryTitle || mainTitle,
+    detailSubtitle: secondaryTitle && mainTitle && mainTitle !== secondaryTitle ? mainTitle : null,
     coverUrl: mediaUrl(image?.attributes["data-src"] || image?.attributes.src, true),
     fields: packDisplayFields("getComic", values),
   };
@@ -651,7 +655,6 @@ const display = {
     "rating": []
   },
   "detail": [
-    "originalTitle",
     "author",
     "team",
     "category",

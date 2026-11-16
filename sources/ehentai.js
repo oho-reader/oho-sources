@@ -393,7 +393,8 @@ async function parseComic(html, id, detail = false) {
   if (cover) result.coverUrl = cover;
   if (detail) {
     const subtitle = await text(html, "#gj");
-    if (subtitle && subtitle !== result.title) setText("originalTitle", subtitle);
+    result.detailSubtitle = subtitle && subtitle !== result.title ? subtitle : null;
+    if (result.detailSubtitle) setText("originalTitle", result.detailSubtitle);
   }
   if (!detail) {
     const posted =
@@ -1229,7 +1230,6 @@ const display = {
     ]
   },
   "detail": [
-    "originalTitle",
     "author",
     "team",
     "language",
