@@ -630,6 +630,8 @@ async function gallery(comicId, fresh = false) {
 }
 function detailSummary(data, hook = "getList") {
   const values = detailFields(data);
+  const japaneseTitle = hook === "getComic" && typeof data.japanese_title === "string"
+    ? data.japanese_title.trim() : "";
   if (hook === "getComic") {
     values.pages = {state: "value", items: [{text: data.files.length + "P"}]};
     if (data.date) values.uploaded = {state: "value", items: [{text: dateText(data.date)}]};
@@ -637,7 +639,8 @@ function detailSummary(data, hook = "getList") {
   return {
     observed: data._observed,
     id: idOf(data.id),
-    title: data.title,
+    title: japaneseTitle || data.title,
+    ...(hook === "getComic" ? {detailSubtitle: japaneseTitle ? data.title : null} : {}),
 
     coverUrl: data.files.length ? thumbnail(data.files[0].hash, true) : null,
 

@@ -101,6 +101,34 @@ test('overlapping detail and recommendations share fresh metadata without coupli
   assert.equal(requests, 2);
 });
 
+test('detail prefers the Japanese title and exposes the other title only as a detail subtitle', async () => {
+  const source = loadSource({gallery: id => ({id, title: 'Romanized title',
+    japanese_title: '日本語の題名', files: []})});
+  const detail = await source.getComic({comicId: '1'});
+  assert.equal(detail.title, '日本語の題名');
+  assert.equal(detail.detailSubtitle, 'Romanized title');
+});
+
+for (const japanese_title of [undefined, null, '', '   ']) {
+  test(`detail falls back without a subtitle for Japanese title ${JSON.stringify(japanese_title)}`, async () => {
+    const source = loadSource({gallery: id => ({id, title: 'Romanized title',
+      japanese_title, files: []})});
+    const detail = await source.getComic({comicId: '1'});
+    assert.equal(detail.title, 'Romanized title');
+    assert.equal(detail.detailSubtitle, null);
+  });
+}
+
+for (const fallback of [false, true]) {
+  test(`list titles and subtitles remain unchanged (${fallback ? 'metadata fallback' : 'HTML'})`, async () => {
+    const source = loadSource({fallback, gallery: id => ({id, title: 'Romanized title',
+      japanese_title: '日本語の題名', files: []})});
+    const result = await source.getList({target: {kind: 'latest'}, page: 1});
+    assert.equal(result.items[0].title, fallback ? 'Romanized title' : 'Test gallery');
+    assert.equal(result.items[0].detailSubtitle, undefined);
+  });
+}
+
 test("details clear the description while retaining category and upload time", async () => {
   const comic = await loadSource().getComic({ comicId: "1" });
   assert.equal(comic.description, null);

@@ -97,6 +97,7 @@
  * @property {boolean} [canUnlike] getComic only: default true; false disables the button once liked for one-way APIs.
  * @property {ReadingMode | null} [readingMode] Override requires matching hooks.
  * @property {string | null} [coverUrl] HTTP(S) URL.
+ * @property {string | null} [detailSubtitle] getComic only: alternate title below the detail title, independent of list subtitles. Null clears it.
  * @property {string | null} [description]
  * @property {string | null} [status] Website status text.
  * @property {Chapter[]} [chapters] getComic only: complete ascending directory, required in chapters mode; omit in gallery mode. Fetch all website directory pages internally; never truncate. Directories are transient, not saved list metadata.
