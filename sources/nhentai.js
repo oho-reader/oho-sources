@@ -66,7 +66,7 @@ function rememberTags(tags) {
   }
   while (tagDictionary.size > 2048) tagDictionary.delete(tagDictionary.keys().next().value);
 }
-async function comicsFromApi(items, hook = "getList") {
+async function comicsFromApi(items, hook = "getList", context) {
   const missing = new Set();
   for (const item of items) {
     if (Array.isArray(item.tags)) rememberTags(item.tags);
@@ -81,12 +81,12 @@ async function comicsFromApi(items, hook = "getList") {
   for (let i = 0; i < Math.min(ids.length, 400); i += 100) batches.push(ids.slice(i, i + 100));
   try {
     await pool(batches, async (batch) => {
-      const tags = await apiRequest("/tags/ids", { ids: batch.join(",") });
+      const tags = await apiRequest("/tags/ids", { ids: batch.join(",") }, {}, context);
       if (!Array.isArray(tags)) fail("invalidData", "标签查询数据缺失");
       rememberTags(tags);
     });
   } catch (_) {
-    await oho.log("nhentai: optional tag lookup unavailable");
+    await oho.log("nhentai: optional tag lookup unavailable", context);
   }
   return items.map(item => fromApi(item, hook));
 }
@@ -171,7 +171,7 @@ function checkResponse(response) {
   if (response.status < 200 || response.status >= 300)
     fail("requestFailed", "nhentai HTTP " + response.status);
 }
-async function apiRequest(path, params = {}, options = {}) {
+async function apiRequest(path, params = {}, options = {}, context) {
   const auth = options.auth || (await authContext(!!options.required));
   const method = options.method || "GET";
   const ua = options.userAgent || (await oho.storage.get("authUA")) || apiUA;
@@ -188,7 +188,7 @@ async function apiRequest(path, params = {}, options = {}) {
         ...(authorization ? { Authorization: authorization } : {}),
         ...(options.cookie ? { Cookie: options.cookie } : {}),
       },
-    });
+    }, context);
     if (response.url && !/^https:\/\/nhentai\.net\/api\/v2\//i.test(response.url))
       fail("verificationRequired", "接口重定向到了其他页面");
     return response;
@@ -337,11 +337,11 @@ function fromApi(item, hook = "getList") {
 
   };
 }
-async function apiPage(data) {
+async function apiPage(data, context) {
   if (!data || !Array.isArray(data.result)) fail("invalidData", "列表数据缺失");
   const totalPages = Number(data.num_pages);
   if (!Number.isSafeInteger(totalPages) || totalPages < 0) fail("invalidData", "列表页数缺失");
-  return { items: await comicsFromApi(data.result), totalPages: Math.max(1, totalPages) };
+  return { items: await comicsFromApi(data.result, "getList", context), totalPages: Math.max(1, totalPages) };
 }
 // HTML fallback and gallery metadata
 async function select(html, selector) {
@@ -379,14 +379,14 @@ async function pool(items, action) {
   if (failed) throw failed.error;
   return results.map((result) => result.value);
 }
-async function htmlRequest(path) {
+async function htmlRequest(path, context) {
   const ua = await oho.storage.get("authUA");
   const response = await oho.http.request({
     url: origin + path,
     responseType: "text",
     timeoutMs: 8000,
     headers: { Referer: origin + "/", "User-Agent": ua || "Mozilla/5.0" },
-  });
+  }, context);
   checkResponse(response);
   if (typeof response.body !== "string" || !response.body.trim())
     fail("invalidData", "网站返回空页面");
@@ -474,22 +474,28 @@ async function htmlDetail(id, html) {
 }
 // Coalesce only overlapping requests; every completed detail refresh stays fresh.
 const detailLoads = new Map();
-function detailData(id) {
+async function detailData(id, context) {
+  const shared = detailLoads.get(id);
+  if (shared) {
+    if (context) await oho.log('Reusing an in-flight gallery request', context,
+      {related: shared.context, cacheHit: true, comicId: id});
+    return shared.promise;
+  }
   if (!detailLoads.has(id)) {
     const pending = (async () => {
-      try { return { data: await galleryData(id, { include: "related,favorite" }) }; }
+      try { return { data: await galleryData(id, { include: "related,favorite" }, context) }; }
       catch (error) {
         if (!["requestFailed", "invalidData", "networkError", "timeout", "verificationRequired"].includes(error.code))
           throw error;
-        return { html: await htmlRequest("/g/" + id + "/") };
+        return { html: await htmlRequest("/g/" + id + "/", context) };
       }
-    })().finally(() => { if (detailLoads.get(id) === pending) detailLoads.delete(id); });
-    detailLoads.set(id, pending);
+    })().finally(() => { if (detailLoads.get(id)?.promise === pending) detailLoads.delete(id); });
+    detailLoads.set(id, {promise: pending, context});
   }
-  return detailLoads.get(id);
+  return detailLoads.get(id).promise;
 }
-async function galleryData(id, params = {}) {
-  const data = await apiRequest("/galleries/" + comicId(id), params);
+async function galleryData(id, params = {}, context) {
+  const data = await apiRequest("/galleries/" + comicId(id), params, {}, context);
   if (!data || typeof data !== "object" || comicId(data.id) !== comicId(id))
     fail("invalidData", "作品身份不匹配");
   return data;
@@ -514,12 +520,13 @@ function galleryPages(data, descriptors = true) {
 function folder(id) {
   if (id !== "favorites") fail("notFound", "收藏夹不存在");
 }
-async function favoriteState(id, auth) {
+async function favoriteState(id, auth, context) {
   // This endpoint is protected: absent favorite data in an anonymous detail is NOT false.
   const data = await apiRequest(
     "/galleries/" + comicId(id) + "/favorite",
     {},
     { required: true, auth },
+    context,
   );
   const value = typeof data?.favorited === "boolean" ? data.favorited : null;
   return {
@@ -528,7 +535,7 @@ async function favoriteState(id, auth) {
     folderIds: value === null ? null : value ? ["favorites"] : [],
   };
 }
-async function login() {
+async function login(context) {
   const revision = ++authRevision;
   // Manual completion lets native code collect HttpOnly cookies; page titles do not prove login.
   const auth = await oho.webview.open({ url: origin + "/login", title: "nhentai 登录" });
@@ -562,6 +569,7 @@ async function login() {
       userAgent: auth.userAgent || apiUA,
       cookie: cookies.map((cookie) => cookie.name + "=" + cookie.value).join("; "),
     },
+    context,
   );
   if (
     !Number.isSafeInteger(profile?.id) ||
@@ -738,19 +746,19 @@ defineSource({
   listFilters: [sortFilter],
   explore: [{ id: "home", title: "主页", target: { kind: "home" } }],
   favorites: { folders: false, membership: "single" },
-  async getHome() {
+  async getHome(_, context) {
     const [popular, latest] = await Promise.all([
-      apiRequest("/galleries/popular"),
-      apiRequest("/galleries", { page: 1 }),
+      apiRequest("/galleries/popular", {}, {}, context),
+      apiRequest("/galleries", { page: 1 }, {}, context),
     ]);
     if (!Array.isArray(popular)) fail("invalidData", "热门列表数据缺失");
-    const recent = await apiPage(latest);
+    const recent = await apiPage(latest, context);
     return {
       sections: [
         {
           id: "popular",
           title: "当前热门",
-          comics: await comicsFromApi(popular),
+          comics: await comicsFromApi(popular, "getList", context),
           more: { kind: "popular" },
         },
         { id: "latest", title: "最新上传", comics: recent.items, more: { kind: "latest" } },
@@ -760,37 +768,38 @@ defineSource({
   async getListFilters({ target }) {
     return target.kind === "popular" ? [] : [sortFilter];
   },
-  async getList({ target, page, filters = {} }) {
+  async getList({ target, page, filters = {} }, context) {
     pageNumber(page);
     const sort = sortValue(filters);
     if (target.kind === "popular") {
-      const data = await apiRequest("/galleries/popular");
+      const data = await apiRequest("/galleries/popular", {}, {}, context);
       if (!Array.isArray(data)) fail("invalidData", "热门列表数据缺失");
-      return { items: await comicsFromApi(data), singlePage: true };
+      return { items: await comicsFromApi(data, "getList", context), singlePage: true };
     }
     if (["latest", "home"].includes(target.kind) && sort === "date")
-      return apiPage(await apiRequest("/galleries", { page }));
+      return apiPage(await apiRequest("/galleries", { page }, {}, context), context);
     if (["latest", "home", "ranking"].includes(target.kind))
-      return apiPage(await apiRequest("/search", { query: "*", sort, page }));
+      return apiPage(await apiRequest("/search", { query: "*", sort, page }, {}, context), context);
     if (target.kind === "tag") {
       if (target.tagId !== undefined) {
         if (!Number.isSafeInteger(target.tagId) || target.tagId <= 0)
           fail("invalidData", "无效的标签编号");
-        return apiPage(await apiRequest("/galleries/tagged", { tag_id: target.tagId, sort, page }));
+        return apiPage(await apiRequest("/galleries/tagged", { tag_id: target.tagId, sort, page }, {}, context), context);
       }
       return apiPage(
         await apiRequest("/search", {
           query: queryToken(target.namespace, target.name),
           sort,
           page,
-        }),
+        }, {}, context),
+        context,
       );
     }
     fail("unsupported", "未知的列表入口");
   },
-  async search({ query, page, filters = {} }) {
+  async search({ query, page, filters = {} }, context) {
     pageNumber(page);
-    return apiPage(await apiRequest("/search", { query, sort: sortValue(filters), page }));
+    return apiPage(await apiRequest("/search", { query, sort: sortValue(filters), page }, {}, context), context);
   },
   async getCategories() {
     return [
@@ -814,22 +823,22 @@ defineSource({
       /^(?:https?:\/\/)?nhentai\.net\/g\/([1-9]\d*)\/?(?:[?#][^\s]*)?$/i.exec(value);
     return match && Number.isSafeInteger(Number(match[1])) ? { comicId: match[1] } : null;
   },
-  async getComic({ comicId: id }) {
+  async getComic({ comicId: id }, context) {
     id = comicId(id);
-    const result = await detailData(id);
+    const result = await detailData(id, context);
     return result.html !== undefined ? htmlDetail(id, result.html)
       : metadata(fromApi(result.data, "getComic"), result.data);
   },
-  async getRecommendations({ comicId: id }) {
+  async getRecommendations({ comicId: id }, context) {
     id = comicId(id);
-    const result = await detailData(id);
+    const result = await detailData(id, context);
     const items = result.html !== undefined
       ? (await pool(await select(result.html, "#related-container .gallery, #related .gallery"), node => htmlComic(node, "getRecommendations"))).filter(Boolean)
-      : Array.isArray(result.data.related) ? await comicsFromApi(result.data.related, "getRecommendations") : [];
+      : Array.isArray(result.data.related) ? await comicsFromApi(result.data.related, "getRecommendations", context) : [];
     return { items };
   },
-  async getGallery({ comicId: id }) {
-    const data = await galleryData(id);
+  async getGallery({ comicId: id }, context) {
+    const data = await galleryData(id, {}, context);
     return { title: fromApi(data).title, pages: galleryPages(data) };
   },
   async resolveImage({ comicId: id, pageIndex, page }) {
@@ -843,7 +852,7 @@ defineSource({
   async resolveCover({ url }) {
     return imageRequest(url);
   },
-  async getThumbnails({ comicId: id, cursor = null }) {
+  async getThumbnails({ comicId: id, cursor = null }, context) {
     id = comicId(id);
     let offset = 0;
     if (cursor !== null) {
@@ -866,7 +875,7 @@ defineSource({
     }
     let pages;
     try {
-      const data = await galleryData(id);
+      const data = await galleryData(id, {}, context);
       galleryPages(data, false);
       pages = data.pages;
     } catch (error) {
@@ -880,7 +889,7 @@ defineSource({
         ].includes(error.code)
       )
         throw error;
-      const html = await htmlRequest("/g/" + id + "/");
+      const html = await htmlRequest("/g/" + id + "/", context);
       const anchors = await select(html, "a.gallerythumb");
       pages = await pool(anchors, async (anchor) => {
         const link = /^\/g\/([1-9]\d*)\/([1-9]\d*)\/?$/.exec(anchor.attributes.href || "");
@@ -909,9 +918,9 @@ defineSource({
       nextCursor: next < pages.length ? JSON.stringify({ comicId: id, offset: next }) : null,
     };
   },
-  async getComments({ comicId: id, page }) {
+  async getComments({ comicId: id, page }, context) {
     pageNumber(page);
-    const data = await apiRequest("/galleries/" + comicId(id) + "/comments", { page });
+    const data = await apiRequest("/galleries/" + comicId(id) + "/comments", { page }, {}, context);
     if (!data || !Array.isArray(data.result)) fail("invalidData", "评论列表缺失");
     const totalPages = Number(data.num_pages);
     if (!Number.isSafeInteger(totalPages) || totalPages < 0) fail("invalidData", "评论页数缺失");
@@ -941,12 +950,12 @@ defineSource({
     await authContext(true);
     return [{ id: "favorites", name: "在线收藏", capabilities: ["add", "remove"] }];
   },
-  async getFavoriteComics({ folderId, page }) {
+  async getFavoriteComics({ folderId, page }, context) {
     folder(folderId);
     pageNumber(page);
-    return apiPage(await apiRequest("/favorites", { page }, { required: true }));
+    return apiPage(await apiRequest("/favorites", { page }, { required: true }, context), context);
   },
-  async getFavoriteStates({ comicIds }) {
+  async getFavoriteStates({ comicIds }, context) {
     if (
       !Array.isArray(comicIds) ||
       comicIds.length > 4 ||
@@ -954,13 +963,13 @@ defineSource({
     )
       fail("invalidData", "状态批次最多四册");
     const auth = await authContext(true);
-    return pool(comicIds, (id) => favoriteState(id, auth));
+    return pool(comicIds, (id) => favoriteState(id, auth, context));
   },
-  async setFavorite({ comicId: id, folderId }) {
+  async setFavorite({ comicId: id, folderId }, context) {
     id = comicId(id);
     if (folderId !== null) folder(folderId);
     const auth = await authContext(true);
-    const before = await favoriteState(id, auth);
+    const before = await favoriteState(id, auth, context);
     if (before.isFavorited === null) fail("stateUnknown", "无法确定当前收藏状态，未写入");
     const desired = folderId !== null;
     if (before.isFavorited === desired) return null;
@@ -971,6 +980,7 @@ defineSource({
         "/galleries/" + id + "/favorite",
         {},
         { auth, required: true, method: desired ? "POST" : "DELETE" },
+        context,
       );
     } catch (error) {
       failure = error;
@@ -978,7 +988,7 @@ defineSource({
     // Check only this gallery. Never replay a mutation after an uncertain result.
     let after;
     try {
-      after = await favoriteState(id, auth);
+      after = await favoriteState(id, auth, context);
     } catch (_) {
       fail("outcomeUnknown", "无法确认收藏结果，请在网站核对后重试");
     }
@@ -991,8 +1001,8 @@ defineSource({
     const loggedIn = !!(await oho.secrets.get("accessToken"));
     return settings.map((item) => (item.role === "login" ? { ...item, loggedIn } : item));
   },
-  async onAction({ key }) {
-    if (key === "login") return login();
+  async onAction({ key }, context) {
+    if (key === "login") return login(context);
     if (key === "logout") {
       authRevision++;
       await oho.secrets.remove("accessToken");

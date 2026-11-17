@@ -166,7 +166,7 @@ async function jmDecrypt(input, secret) {
   }
 }
 // Domain discovery and authenticated transport
-async function jmRefreshDomains() {
+async function jmRefreshDomains(diagnostic) {
   let domains = JM_FALLBACK.slice();
   let refreshed = false;
   try {
@@ -175,7 +175,7 @@ async function jmRefreshDomains() {
       headers: jmHeaders(),
       responseType: "text",
       timeoutMs: 4000,
-    });
+    }, diagnostic);
     if (response.status === 200) {
       const data = jmObject(await jmDecrypt(response.body, "diosfjckwpqpdfjkvnqQjsik"));
       const next = jmArray(data.Server).slice(0, 4).map(jmOrigin);
@@ -190,7 +190,7 @@ async function jmRefreshDomains() {
   await oho.storage.set("domains", domains);
   return { domains, refreshed };
 }
-async function jmContext(refreshDomains = true) {
+async function jmContext(refreshDomains = true, diagnostic) {
   if (!jmBoot) {
     // Rebuilding connection state after a setting change is not a new startup.
     const startup = jmStartupPending;
@@ -198,7 +198,7 @@ async function jmContext(refreshDomains = true) {
     jmBoot = (async () => {
       let domains = await oho.storage.get("domains");
       if (startup && refreshDomains && (await oho.settings.get("refreshDomainsOnStart")))
-        domains = (await jmRefreshDomains()).domains;
+        domains = (await jmRefreshDomains(diagnostic)).domains;
       if (!Array.isArray(domains) || !domains.length) domains = JM_FALLBACK;
       const index = Number(await oho.settings.get("apiDomain")) - 1;
       const base = jmOrigin(domains[index] || domains[0]);
@@ -230,7 +230,7 @@ async function jmForgetAuth() {
   await oho.storage.remove("uid");
   await oho.secrets.remove("credentials");
 }
-async function jmAuthenticate(username, password, epoch, expectedUid, deadline) {
+async function jmAuthenticate(username, password, epoch, expectedUid, deadline, diagnostic) {
   jmCheckAuth(epoch);
   if (expectedUid) await oho.cookies.clear();
   const data = jmWriteResult(
@@ -240,6 +240,7 @@ async function jmAuthenticate(username, password, epoch, expectedUid, deadline) 
       deadline ? 6000 : 8000,
       epoch,
       deadline,
+      diagnostic,
     ),
   );
   if (!data.uid) throw jmError("requestFailed", "JM 未确认登录成功");
@@ -254,12 +255,12 @@ async function jmAuthenticate(username, password, epoch, expectedUid, deadline) 
   jmCheckAuth(epoch);
   jmAuthRevision++;
 }
-async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline) {
+async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline, diagnostic) {
   // Auth mutations are serialized, so reads/writes cannot use half-updated cookies.
   // /login itself runs inside that queue and must not await its own completion.
   if (path !== "/login") await jmAuthTail;
   jmCheckAuth(epoch);
-  const context = await jmContext();
+  const context = await jmContext(true, diagnostic);
   const time = Math.floor(Date.now() / 1000);
   const headers = {
     ...jmHeaders(),
@@ -282,7 +283,7 @@ async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline
     ...(body === undefined ? {} : { body }),
     responseType: "text",
     timeoutMs,
-  });
+  }, diagnostic);
   jmRequests.add(request);
   let response;
   try {
@@ -335,7 +336,7 @@ async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline
   jmCheckAuth(epoch);
   return data;
 }
-async function jmRead(path) {
+async function jmRead(path, diagnostic) {
   const epoch = jmAuthEpoch,
     deadline = Date.now() + 18000;
   await jmAuthTail;
@@ -343,7 +344,7 @@ async function jmRead(path) {
   const uid = await oho.storage.get("uid"),
     revision = jmAuthRevision;
   try {
-    return await jmRaw(path, undefined, 8000, epoch, deadline);
+    return await jmRaw(path, undefined, 8000, epoch, deadline, diagnostic);
   } catch (error) {
     // Only the explicit membership-expired response is safe to interpret as 401 auth.
     if (error.code !== "loginRequired" || !uid) throw error;
@@ -369,6 +370,7 @@ async function jmRead(path) {
             epoch,
             String(uid),
             deadline,
+            diagnostic,
           );
         });
       }
@@ -381,16 +383,16 @@ async function jmRead(path) {
     }
     jmCheckAuth(epoch);
     // One retry only. Raw POST mutations never pass through this retry path.
-    return jmRaw(path, undefined, 8000, epoch, deadline);
+    return jmRaw(path, undefined, 8000, epoch, deadline, diagnostic);
   }
 }
-async function jmApi(path, body) {
-  const value = body === undefined ? await jmRead(path) : await jmRaw(path, body);
+async function jmApi(path, body, diagnostic) {
+  const value = body === undefined ? await jmRead(path, diagnostic) : await jmRaw(path, body, undefined, undefined, undefined, diagnostic);
   if (await oho.settings.get("dailyCheckInTask")) {
     // Await the guarded task: no detached work is allowed to outlive a hook.
     // Signing in cannot fail the original read or trigger replay of a write.
     try {
-      await jmDaily(true);
+      await jmDaily(true, diagnostic);
     } catch (_) {
       /* Last result is visible in settings. */
     }
@@ -422,23 +424,23 @@ function jmConfirmWrite(data) {
   return data;
 }
 // Image hosts and comic snapshots
-async function jmRefreshImages() {
+async function jmRefreshImages(diagnostic) {
   const stream = String((await oho.settings.get("imageStream")) || "1");
   const data = jmObject(
-    await jmRead("/setting?app_img_shunt=" + encodeURIComponent(stream) + "&express="),
+    await jmRead("/setting?app_img_shunt=" + encodeURIComponent(stream) + "&express=", diagnostic),
   );
   const image = jmOrigin(data.img_host);
   await oho.storage.set("imageHost", image);
-  (await jmContext()).image = image;
+  (await jmContext(true, diagnostic)).image = image;
   return image;
 }
-async function jmImageHost(refresh = false) {
-  const context = await jmContext();
+async function jmImageHost(refresh = false, diagnostic) {
+  const context = await jmContext(true, diagnostic);
   // Metadata uses the cached/built-in host. Only image transport needs discovery.
   if (refresh && !context.imageReady) {
     // Failure leaves the built-in/last working image host usable.
     if (!context.imageTask)
-      context.imageTask = jmRefreshImages()
+      context.imageTask = jmRefreshImages(diagnostic)
         .catch(() => context.image)
         .finally(() => {
           context.imageReady = true;
@@ -492,14 +494,20 @@ function jmSort(filters, fallback = "mr") {
 }
 // Share overlapping detail/recommendation reads, never retain completed albums.
 const jmAlbums = new Map();
-function jmAlbum(comicId) {
+async function jmAlbum(comicId, diagnostic) {
   const id = jmId(comicId);
-  if (!jmAlbums.has(id)) {
-    const pending = jmApi("/album?id=" + id).then(jmObject)
-      .finally(() => { if (jmAlbums.get(id) === pending) jmAlbums.delete(id); });
-    jmAlbums.set(id, pending);
+  const shared = jmAlbums.get(id);
+  if (shared) {
+    if (diagnostic) await oho.log('Reusing an in-flight album request', diagnostic,
+      {related: shared.context, cacheHit: true, comicId: id});
+    return shared.promise;
   }
-  return jmAlbums.get(id);
+  if (!jmAlbums.has(id)) {
+    const pending = jmApi("/album?id=" + id, undefined, diagnostic).then(jmObject)
+      .finally(() => { if (jmAlbums.get(id)?.promise === pending) jmAlbums.delete(id); });
+    jmAlbums.set(id, {promise: pending, context: diagnostic});
+  }
+  return jmAlbums.get(id).promise;
 }
 function jmChapters(data, id) {
   const series = jmArray(data.series || []).slice()
@@ -510,14 +518,14 @@ function jmChapters(data, id) {
     order: index + 1,
   })) : [{ id, title: "第1话", order: 1 }];
 }
-async function jmState(comicId) {
+async function jmState(comicId, diagnostic) {
   await jmRequireLogin();
-  const data = jmObject(await jmRead("/album?id=" + jmId(comicId)));
+  const data = jmObject(await jmRead("/album?id=" + jmId(comicId), diagnostic));
   const isFavorited = jmFlag(data.is_favorite);
   return { comicId: jmId(comicId), isFavorited, folderIds: isFavorited === false ? [] : null };
 }
 // Account mutations: check-in and explicit favorite writes
-async function jmDaily(automatic) {
+async function jmDaily(automatic, diagnostic) {
   const uid = await oho.storage.get("uid");
   if (!uid) {
     if (automatic) return "未登录，未签到";
@@ -542,6 +550,7 @@ async function jmDaily(automatic) {
           "/daily?user_id=" + encodeURIComponent(String(uid)),
           undefined,
           automatic ? 2000 : 8000,
+          undefined, undefined, diagnostic,
         ),
       );
       if (record.daily_id === undefined || record.daily_id === null)
@@ -554,6 +563,7 @@ async function jmDaily(automatic) {
             "&daily_id=" +
             encodeURIComponent(String(record.daily_id)),
           automatic ? 2000 : 8000,
+          undefined, undefined, diagnostic,
         ),
       );
       if (typeof result.msg !== "string" || !result.msg.trim())
@@ -578,14 +588,14 @@ async function jmDaily(automatic) {
     jmCheckIns.delete(uid);
   }
 }
-async function jmSetFavorite(comicId, folderId) {
+async function jmSetFavorite(comicId, folderId, diagnostic) {
   await jmRequireLogin();
   const id = jmId(comicId);
   if (folderId !== null && (typeof folderId !== "string" || !/^\d+$/.test(folderId)))
     throw jmError("invalidData", "请选择可写的收藏夹");
   // Presence-mode callers already read is_favorite when opening the editor.
   // Submit the chosen action once, without another read, replay or rollback.
-  const result = jmConfirmWrite(await jmRaw("/favorite", "aid=" + id));
+  const result = jmConfirmWrite(await jmRaw("/favorite", "aid=" + id, undefined, undefined, undefined, diagnostic));
   if (result.type !== (folderId === null ? "remove" : "add"))
     throw jmError("outcomeUnknown", "收藏操作结果与预期不一致，请刷新后重试");
   // A new favorite starts in the default placement. Only custom targets need
@@ -594,6 +604,7 @@ async function jmSetFavorite(comicId, folderId) {
     jmConfirmWrite(await jmRaw(
       "/favorite_folder",
       "type=move&folder_id=" + encodeURIComponent(folderId) + "&aid=" + id,
+      undefined, undefined, undefined, diagnostic,
     ));
   }
   return null;
@@ -663,7 +674,7 @@ defineSource({
     const uid = await oho.storage.get("uid");
     return JM_SETTINGS.map((item) => (item.role === "login" ? { ...item, loggedIn: !!uid } : item));
   },
-  async onAction({ key, values = {} }) {
+  async onAction({ key, values = {} }, diagnostic) {
     if (key === "login") {
       const { username, password } = values;
       if (typeof username !== "string" || !username || typeof password !== "string" || !password)
@@ -673,7 +684,7 @@ defineSource({
       await jmQueueAuth(async () => {
         jmCheckAuth(epoch);
         await jmForgetAuth();
-        await jmAuthenticate(username, password, epoch);
+        await jmAuthenticate(username, password, epoch, undefined, undefined, diagnostic);
       });
       return { message: "登录成功" };
     }
@@ -684,12 +695,12 @@ defineSource({
       return { message: "已退出登录" };
     }
     if (key === "refreshDomains") {
-      const result = await jmRefreshDomains();
+      const result = await jmRefreshDomains(diagnostic);
       jmBoot = null;
-      await jmContext(false);
+      await jmContext(false, diagnostic);
       return { message: result.refreshed ? "域名列表已更新" : "刷新失败，已使用内置备用域名" };
     }
-    if (key === "dailyCheckIn") return { message: await jmDaily(false) };
+    if (key === "dailyCheckIn") return { message: await jmDaily(false, diagnostic) };
     throw jmError("unsupported", "未知操作");
   },
   async onSettingChanged({ key }) {
@@ -709,9 +720,9 @@ defineSource({
     const value = typeof input === "string" ? input.trim() : "";
     return /^(?:jm)?\d+$/i.test(value) ? { comicId: jmId(value) } : null;
   },
-  async getHome() {
-    const host = await jmImageHost();
-    const data = jmArray(await jmApi("/promote?page=0"));
+  async getHome(_, diagnostic) {
+    const host = await jmImageHost(false, diagnostic);
+    const data = jmArray(await jmApi("/promote?page=0", undefined, diagnostic));
     return {
       sections: data
         .filter((e) => e.type !== "library" && e.type !== "novels")
@@ -814,10 +825,10 @@ defineSource({
       ]),
     ];
   },
-  async getListFilters({ target }) {
+  async getListFilters({ target }, diagnostic) {
     if (target && target.kind === "promote") return [];
     if (target && target.kind === "weekly") {
-      const data = jmObject(await jmApi("/week"));
+      const data = jmObject(await jmApi("/week", undefined, diagnostic));
       const options = jmArray(data.categories).map((e) => ({
         value: String(e.id),
         label: String(e.time),
@@ -845,10 +856,10 @@ defineSource({
       },
     ];
   },
-  async search({ query, page, filters = {} }) {
+  async search({ query, page, filters = {} }, diagnostic) {
     jmPage(page);
     if (typeof query !== "string") throw jmError("invalidData", "无效关键词");
-    const host = await jmImageHost();
+    const host = await jmImageHost(false, diagnostic);
     const data = jmObject(
       await jmApi(
         "/search?search_query=" +
@@ -856,6 +867,7 @@ defineSource({
           "&o=" +
           jmSort(filters) +
           (page > 1 ? "&page=" + page : ""),
+        undefined, diagnostic,
       ),
     );
     return {
@@ -863,14 +875,14 @@ defineSource({
       totalPages: jmTotal(data.total, 80),
     };
   },
-  async getList({ target, page, filters = {} }) {
+  async getList({ target, page, filters = {} }, diagnostic) {
     jmPage(page);
     jmObject(target);
-    if (target.kind === "search") return this.search({ query: target.query, page, filters });
-    const host = await jmImageHost();
+    if (target.kind === "search") return this.search({ query: target.query, page, filters }, diagnostic);
+    const host = await jmImageHost(false, diagnostic);
     if (target.kind === "promote") {
       const data = jmObject(
-        await jmApi("/promote_list?id=" + jmId(target.id) + "&page=" + (page - 1)),
+        await jmApi("/promote_list?id=" + jmId(target.id) + "&page=" + (page - 1), undefined, diagnostic),
       );
       return {
         items: jmArray(data.list).map((e) => jmComic(e, host)),
@@ -888,6 +900,7 @@ defineSource({
             "&type=" +
             encodeURIComponent(filters.type) +
             "&page=0",
+          undefined, diagnostic,
         ),
       );
       return { items: jmArray(data.list).map((e) => jmComic(e, host)), singlePage: true };
@@ -903,6 +916,7 @@ defineSource({
           encodeURIComponent(category) +
           "&page=" +
           page,
+        undefined, diagnostic,
       ),
     );
     return {
@@ -910,9 +924,9 @@ defineSource({
       totalPages: jmTotal(data.total, 80),
     };
   },
-  async getComic({ comicId }) {
+  async getComic({ comicId }, diagnostic) {
     const id = jmId(comicId);
-    const [host, data] = await Promise.all([jmImageHost(), jmAlbum(id)]);
+    const [host, data] = await Promise.all([jmImageHost(false, diagnostic), jmAlbum(id, diagnostic)]);
     return {
       ...jmComic({...data, id}, host, "getComic"),
       likesCount: jmCount(data.likes),
@@ -920,26 +934,26 @@ defineSource({
       chapters: jmChapters(data, id),
     };
   },
-  async setLike({ comicId, isLiked }) {
+  async setLike({ comicId, isLiked }, diagnostic) {
     await jmRequireLogin();
     const id = jmId(comicId);
     if (typeof isLiked !== "boolean") throw jmError("invalidData", "无效的点赞状态");
     // /like toggles; submit once, never replay even after an auth error.
-    const result = jmObject(await jmRaw("/like", "id=" + id));
+    const result = jmObject(await jmRaw("/like", "id=" + id, undefined, undefined, undefined, diagnostic));
     if (Number(result.code) !== 200 || result.status === "error")
       throw jmError("requestFailed", String(result.msg || "JM 点赞操作失败"));
-    const data = jmObject(await jmRead("/album?id=" + id));
+    const data = jmObject(await jmRead("/album?id=" + id, diagnostic));
     return {isLiked: jmFlag(data.liked) ?? isLiked, likesCount: jmCount(data.likes)};
   },
-  async getRecommendations({ comicId }) {
+  async getRecommendations({ comicId }, diagnostic) {
     const id = jmId(comicId);
-    const [host, data] = await Promise.all([jmImageHost(), jmAlbum(id)]);
+    const [host, data] = await Promise.all([jmImageHost(false, diagnostic), jmAlbum(id, diagnostic)]);
     return { items: jmArray(data.related_list || []).map(item => jmComic(item, host, "getRecommendations")) };
   },
-  async getChapter({ comicId, chapterId }) {
+  async getChapter({ comicId, chapterId }, diagnostic) {
     jmId(comicId);
     const id = jmId(chapterId);
-    const data = jmObject(await jmApi("/chapter?id=" + id));
+    const data = jmObject(await jmApi("/chapter?id=" + id, undefined, diagnostic));
     const images = jmArray(data.images);
     if (!images.length) throw jmError("notFound", "章节没有图片");
     return {
@@ -951,12 +965,12 @@ defineSource({
       }),
     };
   },
-  async resolveImage({ comicId, chapterId, page }) {
+  async resolveImage({ comicId, chapterId, page }, diagnostic) {
     jmId(comicId);
     const id = jmId(chapterId);
     if (!page || typeof page.filename !== "string" || !/^[a-zA-Z0-9_.-]+$/.test(page.filename))
       throw jmError("invalidData", "无效页面");
-    const host = await jmImageHost(true);
+    const host = await jmImageHost(true, diagnostic);
     const result = {
       url: host + "/media/photos/" + id + "/" + encodeURIComponent(page.filename),
       headers: jmHeaders(true),
@@ -972,9 +986,9 @@ defineSource({
     result.transform = { strips };
     return result;
   },
-  async resolveCover({ url }) {
+  async resolveCover({ url }, diagnostic) {
     const match = /^https:\/\/[^/]+(\/media\/(?:albums|users)\/[a-zA-Z0-9_.-]+)$/.exec(url);
-    const resolved = match ? (await jmImageHost(true)) + match[1] : url;
+    const resolved = match ? (await jmImageHost(true, diagnostic)) + match[1] : url;
     return { url: resolved, headers: jmHeaders(true) };
   },
   async transformImage({ bytes, context }) {
@@ -996,10 +1010,10 @@ defineSource({
     // copies typed arrays; host size limits are not a device memory guarantee.
     return oho.image.compose({ bytes, width, height, pieces, format: "jpeg", quality: 95 });
   },
-  async getComments({ comicId, page }) {
+  async getComments({ comicId, page }, diagnostic) {
     jmPage(page);
-    const host = await jmImageHost();
-    const data = jmObject(await jmApi("/forum?mode=manhua&aid=" + jmId(comicId) + "&page=" + page));
+    const host = await jmImageHost(false, diagnostic);
+    const data = jmObject(await jmApi("/forum?mode=manhua&aid=" + jmId(comicId) + "&page=" + page, undefined, diagnostic));
     const items = [];
     const rows = jmArray(data.list);
     for (let i = 0; i < rows.length; i++) {
@@ -1024,9 +1038,9 @@ defineSource({
     }
     return { items, totalPages: jmTotal(data.total, 6) };
   },
-  async getFavoriteFolders() {
+  async getFavoriteFolders(_, diagnostic) {
     await jmRequireLogin();
-    const data = jmObject(await jmApi("/favorite"));
+    const data = jmObject(await jmApi("/favorite", undefined, diagnostic));
     // Zero lists all favorites; choosing it for a new favorite keeps default placement.
     return [
       { id: "0", name: "全部", capabilities: ["add", "remove"] },
@@ -1039,17 +1053,18 @@ defineSource({
         })),
     ];
   },
-  async getFavoriteComics({ folderId, page }) {
+  async getFavoriteComics({ folderId, page }, diagnostic) {
     await jmRequireLogin();
     jmPage(page);
     if (typeof folderId !== "string" || !/^\d+$/.test(folderId))
       throw jmError("invalidData", "无效收藏夹");
-    const host = await jmImageHost();
+    const host = await jmImageHost(false, diagnostic);
     const order = (await oho.settings.get("favoriteOrder")) || "mr";
     if (order !== "mr" && order !== "mp") throw jmError("invalidData", "无效收藏夹排序");
     const data = jmObject(
       await jmApi(
         "/favorite?folder_id=" + encodeURIComponent(folderId) + "&page=" + page + "&o=" + order,
+        undefined, diagnostic,
       ),
     );
     return {
@@ -1057,16 +1072,16 @@ defineSource({
       totalPages: jmTotal(data.total, 20),
     };
   },
-  async createFavoriteFolder({ name }) {
+  async createFavoriteFolder({ name }, diagnostic) {
     await jmRequireLogin();
     if (typeof name !== "string" || !name.trim()) throw jmError("invalidData", "请输入收藏夹名称");
-    const before = jmObject(await jmRaw("/favorite"));
+    const before = jmObject(await jmRaw("/favorite", undefined, undefined, undefined, undefined, diagnostic));
     const known = new Set(jmArray(before.folder_list).map((e) => String(e.FID)));
     const result = jmWriteResult(
-      await jmRaw("/favorite_folder", "type=add&folder_name=" + encodeURIComponent(name.trim())),
+      await jmRaw("/favorite_folder", "type=add&folder_name=" + encodeURIComponent(name.trim()), undefined, undefined, undefined, diagnostic),
     );
     if (result.FID || result.folder_id) return { id: String(result.FID || result.folder_id) };
-    const after = jmObject(await jmRaw("/favorite"));
+    const after = jmObject(await jmRaw("/favorite", undefined, undefined, undefined, undefined, diagnostic));
     const added = jmArray(after.folder_list).filter(
       (e) => !known.has(String(e.FID)) && e.name === name.trim(),
     );
@@ -1074,16 +1089,16 @@ defineSource({
       throw jmError("outcomeUnknown", "收藏夹可能已创建，请刷新后核对，不要重复创建");
     return { id: String(added[0].FID) };
   },
-  async deleteFavoriteFolder({ folderId }) {
+  async deleteFavoriteFolder({ folderId }, diagnostic) {
     await jmRequireLogin();
     if (typeof folderId !== "string" || !/^\d+$/.test(folderId) || folderId === "0")
       throw jmError("invalidData", "不可删除此收藏视图");
     jmConfirmWrite(
-      await jmRaw("/favorite_folder", "type=del&folder_id=" + encodeURIComponent(folderId)),
+      await jmRaw("/favorite_folder", "type=del&folder_id=" + encodeURIComponent(folderId), undefined, undefined, undefined, diagnostic),
     );
     return null;
   },
-  async getFavoriteStates({ comicIds }) {
+  async getFavoriteStates({ comicIds }, diagnostic) {
     if (
       !Array.isArray(comicIds) ||
       comicIds.length > 200 ||
@@ -1100,7 +1115,7 @@ defineSource({
       while (!failure && next < ids.length) {
         const index = next++;
         try {
-          result[index] = await jmState(ids[index]);
+          result[index] = await jmState(ids[index], diagnostic);
         } catch (error) {
           failure = error;
         }
@@ -1110,7 +1125,7 @@ defineSource({
     if (failure) throw failure;
     return result;
   },
-  async setFavorite({ comicId, folderId }) {
-    return jmSetFavorite(comicId, folderId);
+  async setFavorite({ comicId, folderId }, diagnostic) {
+    return jmSetFavorite(comicId, folderId, diagnostic);
   },
 });

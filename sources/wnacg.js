@@ -115,22 +115,22 @@ async function wnDomains() {
       )
     : [];
 }
-function wnRefreshDomains() {
+function wnRefreshDomains(context) {
   if (!wnRefreshing) {
-    wnRefreshing = wnFetchDomains().finally(() => {
+    wnRefreshing = wnFetchDomains(context).finally(() => {
       wnRefreshing = null;
     });
   }
   return wnRefreshing;
 }
-async function wnFetchDomains() {
+async function wnFetchDomains(context) {
   const configured = await oho.settings.get("publishPage");
   const saved = await oho.storage.get("publishPages");
   const urls = [...new Set([configured, ...(Array.isArray(saved) ? saved : [])])]
     .filter((url) => typeof url === "string" && wnOrigin(url)).slice(0, 4);
   for (const url of urls) {
     try {
-      const res = await oho.http.request({ url, timeoutMs: 4000 });
+      const res = await oho.http.request({ url, timeoutMs: 4000 }, context);
       if (res.status !== 200 || typeof res.body !== "string") continue;
       const domains = [];
       const publishers = [];
@@ -161,10 +161,10 @@ async function wnFetchDomains() {
   }
   return false; // Discovery failure never destroys the saved list.
 }
-async function wnBase(start = true) {
+async function wnBase(start = true, context) {
   if (start && !wnBoot) {
     wnBoot = (async () => {
-      if (await oho.settings.get("refreshDomainsOnStart")) await wnRefreshDomains();
+      if (await oho.settings.get("refreshDomainsOnStart")) await wnRefreshDomains(context);
     })();
   }
   if (start) await wnBoot;
@@ -178,7 +178,7 @@ async function wnBase(start = true) {
     throw wnError("invalidData", "所选域名不可用，请先刷新域名列表");
   return selected;
 }
-async function wnRequest(base, path, body, timeoutMs = 10000, userAgent) {
+async function wnRequest(base, path, body, timeoutMs = 10000, userAgent, context) {
   if (userAgent === undefined) {
     const account = await oho.storage.get("account");
     if (account) {
@@ -201,7 +201,7 @@ async function wnRequest(base, path, body, timeoutMs = 10000, userAgent) {
     timeoutMs,
     headers,
     ...(body !== undefined ? { method: "POST", body } : {}),
-  });
+  }, context);
   if (res.status === 401 || res.status === 403)
     throw wnError("loginRequired", "请登录紳士漫畫或检查站点访问权限");
   if (res.status === 404) throw wnError("notFound", "内容不存在");
@@ -211,8 +211,8 @@ async function wnRequest(base, path, body, timeoutMs = 10000, userAgent) {
     throw wnError("loginRequired", "请先登录紳士漫畫");
   return res.body;
 }
-async function wnAuthBase() {
-  const base = await wnBase();
+async function wnAuthBase(context) {
+  const base = await wnBase(true, context);
   if (!(await oho.storage.get("account")))
     throw wnError("loginRequired", "请先登录紳士漫畫");
   return base;
@@ -297,17 +297,21 @@ function wnString(literal) {
   });
 }
 // Reading descriptors reconstructed from comic/chapter IDs
-async function wnImages(base, id) {
+async function wnImages(base, id, context) {
   id = wnId(id);
   const key = base + ":" + id;
   wnTrimImageCache();
   const cached = wnImageCache.get(key);
-  if (cached && cached.expires > Date.now()) return cached.promise;
-  const entry = { expires: Date.now() + 60000, bytes: 0, promise: null };
+  if (cached && cached.expires > Date.now()) {
+    if (context) await oho.log('Reusing cached gallery images', context,
+      {related: cached.context, cacheHit: true, comicId: id});
+    return cached.promise;
+  }
+  const entry = { expires: Date.now() + 60000, bytes: 0, promise: null, context };
   // Parsing duplicates the HTML and produces a descriptor tree. Admit one
   // such working set at a time, independently of the retained-cache budget.
   entry.promise = wnImageWork.then(async () => {
-    const body = await wnRequest(base, `/photos-gallery-aid-${id}.html`);
+    const body = await wnRequest(base, `/photos-gallery-aid-${id}.html`, undefined, undefined, undefined, context);
     if (body.length * 2 > 8 * 1024 * 1024)
       throw wnError("limitExceeded", "漫画图片列表页面过大");
     const decoded = body.replace(
@@ -344,15 +348,15 @@ async function wnImages(base, id) {
   wnTrimImageCache();
   return entry.promise;
 }
-async function wnReading(base, id) {
-  const [pages, html] = await Promise.all([wnImages(base, id), wnRequest(base, wnDetailPath(id))]);
+async function wnReading(base, id, context) {
+  const [pages, html] = await Promise.all([wnImages(base, id, context), wnRequest(base, wnDetailPath(id), undefined, undefined, undefined, context)]);
   const title = await wnText(html, "div.userwrap > h2");
   if (!title) throw wnError("invalidData", "漫画标题缺失");
   return { title, pages };
 }
 // Favorite folders and confirmed membership writes
-async function wnFolders(base, userAgent) {
-  const html = await wnRequest(base, "/users-addfav-id-210814.html", undefined, 10000, userAgent);
+async function wnFolders(base, userAgent, context) {
+  const html = await wnRequest(base, "/users-addfav-id-210814.html", undefined, 10000, userAgent, context);
   const folders = [];
   for (const option of await wnSelect(html, "option")) {
     const id = option.attributes.value;
@@ -367,11 +371,12 @@ async function wnFolders(base, userAgent) {
     throw wnError("invalidData", "未找到收藏夹");
   return folders;
 }
-async function wnFavorites(base, folderId, page) {
+async function wnFavorites(base, folderId, page, context) {
   // The favorites endpoint uses a doubled .html suffix.
   const html = await wnRequest(
     base,
     `/users-users_fav-page-${wnPage(page)}-c-${wnId(folderId)}.html.html`,
+    undefined, undefined, undefined, context,
   );
   const items = [];
   for (const node of await wnSelect(html, "div.asTB")) {
@@ -397,8 +402,8 @@ async function wnFavorites(base, folderId, page) {
   }
   return { items, totalPages: await wnPages(html) };
 }
-async function wnMutation(base, path, body) {
-  const text = await wnRequest(base, path, body, 8000);
+async function wnMutation(base, path, body, context) {
+  const text = await wnRequest(base, path, body, 8000, undefined, context);
   let data;
   try {
     data = JSON.parse(text);
@@ -420,7 +425,7 @@ async function wnMutation(base, path, body) {
 }
 // Adding is explicit, not a toggle. Use only the write response for confirmation;
 // never scan bookshelf pages before or after this operation.
-async function wnAddFavorite(base, folderId, comicId) {
+async function wnAddFavorite(base, folderId, comicId, context) {
   let text;
   try {
     text = await wnRequest(
@@ -428,6 +433,7 @@ async function wnAddFavorite(base, folderId, comicId) {
       `/users-save_fav-id-${comicId}.html`,
       "favc_id=" + encodeURIComponent(folderId),
       8000,
+      undefined, context,
     );
   } catch (error) {
     if (error.code === "loginRequired" || error.code === "notFound") throw error;
@@ -456,9 +462,9 @@ function wnOrigin(url) {
     ((scheme === "https" && port === ":443") || (scheme === "http" && port === ":80") ? "" : port);
 }
 
-async function wnVerifyLogin(base, userAgent) {
+async function wnVerifyLogin(base, userAgent, context) {
   // Account access, not the markup of one album's add-to-favorites dialog, proves login.
-  const html = await wnRequest(base, "/users-index.html", undefined, 10000, userAgent);
+  const html = await wnRequest(base, "/users-index.html", undefined, 10000, userAgent, context);
   for (const node of await wnSelect(html, "a[href]")) {
     const href = String(node.attributes.href || "").replace(/&amp;/g, "&");
     const path = href.replace(/^https?:\/\/[^/]+/i, "");
@@ -471,8 +477,8 @@ async function wnVerifyLogin(base, userAgent) {
 }
 
 // Keep browser credentials host-only and verify them before replacing account state.
-async function wnLogin() {
-  const base = await wnBase();
+async function wnLogin(context) {
+  const base = await wnBase(true, context);
   const auth = await oho.webview.open({
     url: base + "/users-login.html",
     title: "紳士漫畫：登录并完成滑块验证后，点击完成",
@@ -511,7 +517,7 @@ async function wnLogin() {
   try {
     await oho.cookies.clear();
     await oho.cookies.set(origin + "/", cookies);
-    await wnVerifyLogin(origin, userAgent);
+    await wnVerifyLogin(origin, userAgent, context);
     await oho.storage.set("account", { base, origin, userAgent });
     wnImageCache.clear();
     return { message: "登录成功" };
@@ -596,9 +602,9 @@ defineSource({
           : setting,
     );
   },
-  async onAction({ key }) {
+  async onAction({ key }, context) {
     if (key === "refreshDomains") {
-      const refreshed = await wnRefreshDomains();
+      const refreshed = await wnRefreshDomains(context);
       wnBoot = Promise.resolve();
       return { message: refreshed ? "域名列表已更新" : "刷新失败，已保留原域名列表" };
     }
@@ -609,7 +615,7 @@ defineSource({
       return null;
     }
     if (key !== "login") throw wnError("unsupported", "未知操作");
-    return wnLogin();
+    return wnLogin(context);
   },
   async onSettingChanged() {
     wnImageCache.clear();
@@ -647,9 +653,9 @@ defineSource({
         ]
       : [];
   },
-  async getHome() {
-    const base = await wnBase();
-    const html = await wnRequest(base, "/");
+  async getHome(_, context) {
+    const base = await wnBase(true, context);
+    const html = await wnRequest(base, "/", undefined, undefined, undefined, context);
     const titles = await wnSelect(html, "div.title_sort");
     const blocks = await wnSelect(html, "div.bodywrap");
     if (!titles.length || titles.length !== blocks.length)
@@ -667,8 +673,8 @@ defineSource({
     }
     return { sections };
   },
-  async getList({ target, page, filters = {} }) {
-    const base = await wnBase();
+  async getList({ target, page, filters = {} }, context) {
+    const base = await wnBase(true, context);
     wnPage(page);
     let path;
     if (target.kind === "ranking") {
@@ -683,14 +689,15 @@ defineSource({
     } else {
       throw wnError("invalidData", "无效的分类");
     }
-    const html = await wnRequest(base, path);
+    const html = await wnRequest(base, path, undefined, undefined, undefined, context);
     return { items: await wnCards(html, base), totalPages: await wnPages(html) };
   },
-  async search({ query, page }) {
-    const base = await wnBase();
+  async search({ query, page }, context) {
+    const base = await wnBase(true, context);
     const html = await wnRequest(
       base,
       `/search/?q=${encodeURIComponent(query)}&f=_all&s=create_time_DESC&syn=yes&p=${wnPage(page)}`,
+      undefined, undefined, undefined, context,
     );
     const items = await wnCards(html, base, "search");
     const count = (await wnText(html, "p.result > b")).replace(/,/g, "");
@@ -699,9 +706,9 @@ defineSource({
       ...(/^\d+$/.test(count) ? { totalPages: Math.max(1, Math.ceil(Number(count) / 24)) } : {}),
     };
   },
-  async getComic({ comicId }) {
-    const base = await wnBase();
-    const html = await wnRequest(base, wnDetailPath(comicId));
+  async getComic({ comicId }, context) {
+    const base = await wnBase(true, context);
+    const html = await wnRequest(base, wnDetailPath(comicId), undefined, undefined, undefined, context);
     const title = await wnText(html, "div.userwrap > h2");
     if (!title) throw wnError("invalidData", "漫画详情格式异常");
     const series = !!(await wnFirst(html, "#sr_pub"));
@@ -731,7 +738,7 @@ defineSource({
       if (totalPages > 1000) throw wnError("limitExceeded", "章节目录过大");
       let bytes = 0;
       for (let page = 1; page <= totalPages; page++) {
-        const pageHtml = page === 1 ? html : await wnRequest(base, wnDetailPath(comicId, page));
+        const pageHtml = page === 1 ? html : await wnRequest(base, wnDetailPath(comicId, page), undefined, undefined, undefined, context);
         if (await wnPages(pageHtml) !== totalPages)
           throw wnError("invalidData", "章节目录已改变，请刷新");
         let added = 0;
@@ -760,26 +767,26 @@ defineSource({
       ...(cover ? { coverUrl: wnMedia(cover, base) } : {}),
     };
   },
-  async getGallery({ comicId }) {
-    const base = await wnBase();
-    return wnReading(base, wnId(comicId));
+  async getGallery({ comicId }, context) {
+    const base = await wnBase(true, context);
+    return wnReading(base, wnId(comicId), context);
   },
-  async getChapter({ comicId, chapterId }) {
+  async getChapter({ comicId, chapterId }, context) {
     wnId(comicId);
-    const base = await wnBase();
-    return wnReading(base, wnId(chapterId));
+    const base = await wnBase(true, context);
+    return wnReading(base, wnId(chapterId), context);
   },
-  async resolveImage({ comicId, chapterId, pageIndex }) {
-    const pages = await wnImages(await wnBase(), chapterId || comicId);
+  async resolveImage({ comicId, chapterId, pageIndex }, context) {
+    const pages = await wnImages(await wnBase(true, context), chapterId || comicId, context);
     if (!Number.isSafeInteger(pageIndex) || !pages[pageIndex])
       throw wnError("notFound", "图片页不存在");
     return { url: pages[pageIndex].url };
   },
-  async getThumbnails({ comicId, cursor = null }) {
-    const base = await wnBase();
+  async getThumbnails({ comicId, cursor = null }, context) {
+    const base = await wnBase(true, context);
     const id = wnId(comicId);
     const { page, offset } = wnCursor(cursor, base, id, "thumbnails");
-    const html = await wnRequest(base, wnDetailPath(id, page));
+    const html = await wnRequest(base, wnDetailPath(id, page), undefined, undefined, undefined, context);
     if (await wnFirst(html, "#sr_pub")) return { items: [], nextCursor: null };
     const items = [];
     for (const node of await wnSelect(html, "li.gallary_item")) {
@@ -803,50 +810,51 @@ defineSource({
           : null,
     };
   },
-  async getFavoriteFolders() {
-    return wnFolders(await wnAuthBase());
+  async getFavoriteFolders(_, context) {
+    return wnFolders(await wnAuthBase(context), undefined, context);
   },
-  async getFavoriteComics({ folderId, page }) {
-    return wnFavorites(await wnAuthBase(), folderId, page);
+  async getFavoriteComics({ folderId, page }, context) {
+    return wnFavorites(await wnAuthBase(context), folderId, page, context);
   },
-  async createFavoriteFolder({ name }) {
-    const base = await wnAuthBase();
-    const before = await wnFolders(base);
-    await wnMutation(base, "/users-favc_save-id.html", "favc_name=" + encodeURIComponent(name));
-    const after = await wnFolders(base);
+  async createFavoriteFolder({ name }, context) {
+    const base = await wnAuthBase(context);
+    const before = await wnFolders(base, undefined, context);
+    await wnMutation(base, "/users-favc_save-id.html", "favc_name=" + encodeURIComponent(name), context);
+    const after = await wnFolders(base, undefined, context);
     const created = after.find(
       (folder) => folder.name === name && !before.some((old) => old.id === folder.id),
     );
     if (!created) throw wnError("outcomeUnknown", "未能确认收藏夹创建结果，请刷新列表");
     return { id: created.id };
   },
-  async deleteFavoriteFolder({ folderId }) {
-    const base = await wnAuthBase();
+  async deleteFavoriteFolder({ folderId }, context) {
+    const base = await wnAuthBase(context);
     await wnMutation(
       base,
       `/users-favclass_del-id-${wnId(folderId)}.html?ajax=true&_t=${Math.random()}`,
+      undefined, context,
     );
-    if ((await wnFolders(base)).some((folder) => folder.id === folderId))
+    if ((await wnFolders(base, undefined, context)).some((folder) => folder.id === folderId))
       throw wnError("outcomeUnknown", "未能确认收藏夹删除结果");
     return null;
   },
-  async addFavorite({ folderId, comicIds }) {
+  async addFavorite({ folderId, comicIds }, context) {
     const folder = wnId(folderId);
     if (!Array.isArray(comicIds)) throw wnError("invalidData", "无效的漫画列表");
     const ids = [...new Set(comicIds.map(wnId))];
     if (!ids.length) return null;
-    const base = await wnAuthBase();
-    for (const id of ids) await wnAddFavorite(base, folder, id);
+    const base = await wnAuthBase(context);
+    for (const id of ids) await wnAddFavorite(base, folder, id, context);
     return null;
   },
-  async removeFavoriteRecords({ folderId, favoriteIds }) {
+  async removeFavoriteRecords({ folderId, favoriteIds }, context) {
     wnId(folderId);
     if (!Array.isArray(favoriteIds)) throw wnError("invalidData", "无效的收藏记录列表");
     const ids = [...new Set(favoriteIds.map(wnId))];
     if (!ids.length) return null;
-    const base = await wnAuthBase();
+    const base = await wnAuthBase(context);
     for (const id of ids) {
-      await wnMutation(base, `/users-fav_del-id-${id}.html?ajax=true&_t=${Math.random()}`);
+      await wnMutation(base, `/users-fav_del-id-${id}.html?ajax=true&_t=${Math.random()}`, undefined, context);
     }
     return null;
   },

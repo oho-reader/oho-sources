@@ -114,7 +114,7 @@ async function pool(items, action, concurrency = 4) {
   );
   return result;
 }
-async function request(path, { bytes = false, range = null } = {}) {
+async function request(path, { bytes = false, range = null } = {}, context) {
   const response = await withRequestSlot(() =>
     oho.http.request({
       url: indexOrigin + path,
@@ -124,7 +124,7 @@ async function request(path, { bytes = false, range = null } = {}) {
       },
       responseType: bytes ? "bytes" : "text",
       timeoutMs: 8000,
-    }),
+    }, context),
   );
   if (![200, 206, 404, 416].includes(response.status))
     fail("Hitomi HTTP " + response.status, "requestFailed");
@@ -197,10 +197,10 @@ function indexPath(state, full = false) {
     ".nozomi"
   );
 }
-async function nozomi(state, page = null) {
-  if (page === null) return { ids: await fullIndex(indexPath(state)), count: null };
+async function nozomi(state, page = null, context) {
+  if (page === null) return { ids: await fullIndex(indexPath(state), context), count: null };
   const range = [(page - 1) * 100, page * 100 - 1];
-  const response = await request(indexPath(state), { bytes: true, range });
+  const response = await request(indexPath(state), { bytes: true, range }, context);
   if (response.status === 404) return { ids: [], count: 0 };
   const match = /^bytes (?:\d+-\d+|\*)\/(\d+)$/i.exec(header(response, "content-range"));
   if (response.status === 416) return { ids: [], count: match ? Number(match[1]) / 4 : 0 };
@@ -227,7 +227,7 @@ async function nozomi(state, page = null) {
 // Bound temporary HTTP buffers independently of the complete index size.
 const chunkBytes = 65536;
 const maxIndexBytes = 8000000;
-async function rangeBytes(path, offset, length) {
+async function rangeBytes(path, offset, length, context) {
   if (
     !Number.isSafeInteger(offset) ||
     offset < 0 ||
@@ -242,7 +242,7 @@ async function rangeBytes(path, offset, length) {
       Array.from({ length: Math.ceil(length / chunkBytes) }, (_, i) => i * chunkBytes),
       async (start) => {
         bytes.set(
-          await rangeBytes(path, offset + start, Math.min(chunkBytes, length - start)),
+          await rangeBytes(path, offset + start, Math.min(chunkBytes, length - start), context),
           start,
         );
       },
@@ -252,7 +252,7 @@ async function rangeBytes(path, offset, length) {
   const response = await request(path, {
     bytes: true,
     range: [offset, offset + length - 1],
-  });
+  }, context);
   if (response.status !== 206 && response.status !== 200) fail("无法读取搜索索引", "requestFailed");
   const bytes = response.body;
   if (!(bytes instanceof Uint8Array)) fail("无效的二进制响应");
@@ -265,11 +265,11 @@ async function rangeBytes(path, offset, length) {
   if (!match || Number(match[1]) !== offset || bytes.length !== length) fail("索引范围不匹配");
   return bytes;
 }
-async function fullIndex(path) {
+async function fullIndex(path, context) {
   const first = await request(path, {
     bytes: true,
     range: [0, chunkBytes - 1],
-  });
+  }, context);
   if (first.status === 404 || first.status === 416) return new Uint8Array(0);
   const match = /^bytes 0-\d+\/(\d+)$/i.exec(header(first, "content-range"));
   const length = match ? Number(match[1]) : first.body.length;
@@ -289,7 +289,7 @@ async function fullIndex(path) {
   const offsets = [];
   for (let offset = first.body.length; offset < length; offset += chunkBytes) offsets.push(offset);
   await pool(offsets, async (offset) =>
-    bytes.set(await rangeBytes(path, offset, Math.min(chunkBytes, length - offset)), offset),
+    bytes.set(await rangeBytes(path, offset, Math.min(chunkBytes, length - offset), context), offset),
   );
   return bytes;
 }
@@ -344,7 +344,7 @@ function compareBytes(a, b) {
   for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
   return a.length - b.length;
 }
-async function wordIds(word, version) {
+async function wordIds(word, version, context) {
   const digest = await oho.crypto.sha256(await oho.crypto.encode(word));
   const key = digest.slice(0, 4);
   const prefix = "galleriesindex/galleries." + version;
@@ -353,12 +353,12 @@ async function wordIds(word, version) {
   for (let depth = 0; depth < 32; depth++) {
     if (seen.has(address)) fail("搜索索引包含循环");
     seen.add(address);
-    const node = decodeNode(await rangeBytes(prefix + ".index", address, 464));
+    const node = decodeNode(await rangeBytes(prefix + ".index", address, 464, context));
     let i = 0;
     while (i < node.keys.length && compareBytes(key, node.keys[i]) > 0) i++;
     if (i < node.keys.length && compareBytes(key, node.keys[i]) === 0) {
       const [offset, length] = node.values[i];
-      const bytes = await rangeBytes(prefix + ".data", offset, length);
+      const bytes = await rangeBytes(prefix + ".data", offset, length, context);
       const count = uint32(bytes, 0);
       if (count * 4 + 4 !== bytes.length) fail("搜索记录长度不匹配");
       return bytes.slice(4);
@@ -404,18 +404,18 @@ function parseQuery(query) {
   if (tokens.length > 63) fail("搜索条件过多", "limitExceeded");
   return { positive, negative, groups };
 }
-async function matchingIds(parsed, state) {
+async function matchingIds(parsed, state, context) {
   const allTerms = [...parsed.positive, ...parsed.negative, ...parsed.groups.flat()];
   let version;
   if (allTerms.some((term) => !term.namespace)) {
-    const response = await request("galleriesindex/version?_=" + Date.now());
+    const response = await request("galleriesindex/version?_=" + Date.now(), {}, context);
     version = String(response.body).trim();
     if (response.status !== 200 || !/^[0-9]+$/.test(version)) fail("无效的搜索索引版本");
   }
   const readTerm = async (term) =>
-    term.namespace ? (await nozomi(termState(term, state))).ids : wordIds(term.value, version);
+    term.namespace ? (await nozomi(termState(term, state), null, context)).ids : wordIds(term.value, version, context);
   const anchor = parsed.positive.find((term) => term.namespace);
-  const base = anchor ? await readTerm(anchor) : (await nozomi(state)).ids;
+  const base = anchor ? await readTerm(anchor) : (await nozomi(state, null, context)).ids;
   let length = base.length;
   // Compact in place, preserving server order. Never retain one bitmap per
   // search term or allocate another full-size result for each intersection.
@@ -461,7 +461,7 @@ function randomPosition(index, count, seed) {
   } while (value >= count);
   return value;
 }
-async function resultPage(query, sort, page) {
+async function resultPage(query, sort, page, context) {
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(page * 100))
     fail("无效的页码");
   const state = sortState(sort),
@@ -473,12 +473,12 @@ async function resultPage(query, sort, page) {
       (parsed.positive.length === 1 && parsed.positive[0].namespace));
   let ids, count;
   if (simple && String(sort) !== "6")
-    ({ ids, count } = await nozomi(termState(parsed.positive[0], state), page));
+    ({ ids, count } = await nozomi(termState(parsed.positive[0], state), page, context));
   else {
     const key = JSON.stringify([query, sort]);
     let cached = searchCache.get(key);
     if (!cached || page === 1 || Date.now() - cached.time > 300000) {
-      const promise = searchWork.then(() => matchingIds(parsed, state));
+      const promise = searchWork.then(() => matchingIds(parsed, state, context));
       searchWork = promise.then(
         () => {},
         () => {},
@@ -506,7 +506,7 @@ async function resultPage(query, sort, page) {
     } else ids = galleryIds(all.slice((page - 1) * 100, page * 100));
   }
   return {
-    items: await summaries(ids),
+    items: await summaries(ids, "getList", context),
     totalPages: Math.max(1, Math.ceil(count / 25)),
   };
 }
@@ -581,23 +581,29 @@ function detailFields(data) {
   return result;
 }
 const detailLoads = new Map();
-function freshGallery(comicId) {
+async function freshGallery(comicId, context) {
   const id = idOf(comicId);
-  if (!detailLoads.has(id)) {
-    const pending = gallery(id, true).finally(() => {
-      if (detailLoads.get(id) === pending) detailLoads.delete(id);
-    });
-    detailLoads.set(id, pending);
+  const shared = detailLoads.get(id);
+  if (shared) {
+    if (context) await oho.log('Reusing an in-flight gallery request', context,
+      {related: shared.context, cacheHit: true, comicId: id});
+    return shared.promise;
   }
-  return detailLoads.get(id);
+  if (!detailLoads.has(id)) {
+    const pending = gallery(id, true, context).finally(() => {
+      if (detailLoads.get(id)?.promise === pending) detailLoads.delete(id);
+    });
+    detailLoads.set(id, {promise: pending, context});
+  }
+  return detailLoads.get(id).promise;
 }
-async function gallery(comicId, fresh = false) {
+async function gallery(comicId, fresh = false, context) {
   const id = idOf(comicId);
   let cached = galleryCache.get(id);
   const observed = fresh || !cached || Date.now() - cached.time > 60000;
   if (observed) {
     const promise = (async () => {
-      const response = await request("galleries/" + id + ".js");
+      const response = await request("galleries/" + id + ".js", {}, context);
       if (response.status === 404) fail("漫画不存在", "notFound");
       if (response.body.length * 2 > galleryCacheBytes)
         fail("漫画详情过大", "limitExceeded");
@@ -621,11 +627,13 @@ async function gallery(comicId, fresh = false) {
       }
       return data;
     })();
-    cached = remember(galleryCache, id, { time: Date.now(), promise, bytes: 0 }, 4);
+    cached = remember(galleryCache, id, { time: Date.now(), promise, bytes: 0, context }, 4);
     promise.catch(() => {
       if (galleryCache.get(id) === cached) galleryCache.delete(id);
     });
   }
+  if (!observed && context) await oho.log('Reusing cached gallery metadata', context,
+    {related: cached.context, cacheHit: true, comicId: id});
   return {...await cached.promise, _observed: observed};
 }
 function detailSummary(data, hook = "getList") {
@@ -652,10 +660,10 @@ async function select(html, css) {
   if (/^\s*<(?:td|th)\b/i.test(html)) html = "<table><tbody><tr>" + html + "</tr></tbody></table>";
   return oho.html.select(html, css);
 }
-async function summary(gid, hook = "getList") {
+async function summary(gid, hook = "getList", context) {
   const id = idOf(gid),
-    response = await request("galleryblock/" + id + ".html");
-  if (response.status === 404) return detailSummary(await gallery(id), hook);
+    response = await request("galleryblock/" + id + ".html", {}, context);
+  if (response.status === 404) return detailSummary(await gallery(id, false, context), hook);
   const html = response.body;
   const [titles, images, artists, rows, labels] = await Promise.all([
     select(html, "h1.lillie > a"),
@@ -710,8 +718,8 @@ async function summary(gid, hook = "getList") {
     description: null,
   };
 }
-async function summaries(ids, hook = "getList") {
-  return pool(ids, id => summary(id, hook));
+async function summaries(ids, hook = "getList", context) {
+  return pool(ids, id => summary(id, hook, context));
 }
 // Image routing: parse the known grammar without executing remote scripts.
 function parseRouting(script) {
@@ -744,11 +752,11 @@ function parseRouting(script) {
     time: Date.now(),
   };
 }
-async function imageRouting() {
+async function imageRouting(context) {
   if (routing && Date.now() - routing.time < 60000) return routing;
   if (!routingLoad)
     routingLoad = (async () => {
-      const response = await request("gg.js?_=" + Date.now());
+      const response = await request("gg.js?_=" + Date.now(), {}, context);
       if (response.status !== 200) fail("无法读取图片路由", "requestFailed");
       routing = parseRouting(response.body);
       return routing;
@@ -926,8 +934,8 @@ defineSource({
     const match = /^https:\/\/hitomi\.la\/\w+\/[^/?#]+-(\d+)\.html(?:[?#].*)?$/.exec(input.trim());
     return match ? { comicId: idOf(match[1]) } : null;
   },
-  async search({ query, page, filters = {} }) {
-    return resultPage(query, filters.sort || "0", page);
+  async search({ query, page, filters = {} }, context) {
+    return resultPage(query, filters.sort || "0", page, context);
   },
   async getCategories() {
     return [
@@ -965,32 +973,32 @@ defineSource({
     if (target.kind === "latest") return [];
     return target.kind === "ranking" ? [rankingFilter] : [sortFilter];
   },
-  async getList({ target, page, filters = {} }) {
-    if (target.kind === "latest") return resultPage("", "0", page);
+  async getList({ target, page, filters = {} }, context) {
+    if (target.kind === "latest") return resultPage("", "0", page, context);
     if (target.kind === "category") {
       if (typeof target.query !== "string" || !/^(language|type):/.test(target.query))
         fail("无效的分类");
-      return resultPage(target.query, filters.sort || "0", page);
+      return resultPage(target.query, filters.sort || "0", page, context);
     }
     if (target.kind === "ranking") {
       const period = filters.period || "today";
       if (!periods.includes(period)) fail("无效的排行周期");
-      return resultPage("", String(periods.indexOf(period) + 2), page);
+      return resultPage("", String(periods.indexOf(period) + 2), page, context);
     }
     fail("未知列表", "unsupported");
   },
-  async getComic({ comicId }) {
-    return detailSummary(await freshGallery(comicId), "getComic");
+  async getComic({ comicId }, context) {
+    return detailSummary(await freshGallery(comicId, context), "getComic");
   },
-  async getRecommendations({ comicId }) {
-    const data = await freshGallery(comicId);
+  async getRecommendations({ comicId }, context) {
+    const data = await freshGallery(comicId, context);
     const related = [...new Set((data.related || []).map(idOf))]
       .filter((id) => id !== String(data.id))
       .slice(0, 25);
-    return { items: await summaries(related, "getRecommendations") };
+    return { items: await summaries(related, "getRecommendations", context) };
   },
-  async getGallery({ comicId }) {
-    const data = await gallery(comicId);
+  async getGallery({ comicId }, context) {
+    const data = await gallery(comicId, false, context);
     if (data.type === "anime") fail("不支持视频浏览", "unsupported");
     if (!data.files.length) fail("漫画没有图片", "notFound");
     return {
@@ -1001,8 +1009,8 @@ defineSource({
       })),
     };
   },
-  async getThumbnails({ comicId, cursor = null }) {
-    const data = await gallery(comicId),
+  async getThumbnails({ comicId, cursor = null }, context) {
+    const data = await gallery(comicId, false, context),
       prefix = idOf(comicId) + ":";
     if (
       cursor !== null &&
@@ -1024,12 +1032,12 @@ defineSource({
       nextCursor: end < data.files.length ? prefix + end : null,
     };
   },
-  async resolveImage({ comicId, pageIndex, page }) {
+  async resolveImage({ comicId, pageIndex, page }, context) {
     idOf(comicId);
     if (!Number.isSafeInteger(pageIndex) || pageIndex < 0 || page.id !== String(pageIndex + 1))
       fail("图片页号不匹配");
     const hash = hashOf(page.hash),
-      config = await imageRouting();
+      config = await imageRouting(context);
     const shard = parseInt(hash.slice(-1) + hash.slice(-3, -1), 16);
     const server = 1 + (config.cases.has(shard) ? config.changed : config.normal);
     return {

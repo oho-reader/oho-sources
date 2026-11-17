@@ -41,9 +41,9 @@ function loadSource(respond, loggedIn = true) {
         },
       },
       http: {
-        async request(request) {
+        async request(request, context) {
           requests.push(request);
-          const data = await respond(request);
+          const data = await respond(request, context);
           return {
             status: 200,
             body: JSON.stringify({ code: 200, data: request.url.includes('/eps?') && !Object.hasOwn(data, 'eps')
@@ -87,6 +87,28 @@ test('detail starts metadata and complete directory together, without requesting
   assert.equal(detail.chapters[0].id, '3');
   assert.equal(detail.related, undefined);
   assert.equal(source.getChapters, undefined);
+});
+
+test('concurrent detail and recommendation requests keep their explicit contexts after awaits', async () => {
+  const detailContext = Object.freeze({name: 'detail'});
+  const recommendationContext = Object.freeze({name: 'recommendation'});
+  const seen = [];
+  let release;
+  const gate = new Promise(resolve => {release = resolve;});
+  const {source} = loadSource(async (request, context) => {
+    seen.push({url: request.url, context});
+    await gate;
+    return request.url.endsWith('/recommendation') ? {comics: []} : {comic: comic()};
+  });
+  const detail = source.getComic({comicId}, detailContext);
+  const recommendations = source.getRecommendations({comicId}, recommendationContext);
+  await new Promise(setImmediate);
+  assert.equal(seen.length, 3, 'independent hooks and detail subrequests remain concurrent');
+  for (const {url, context} of seen) {
+    assert.equal(context, url.endsWith('/recommendation') ? recommendationContext : detailContext);
+  }
+  release();
+  await Promise.all([detail, recommendations]);
 });
 
 test('recommendation failures propagate independently and retries do not reload details', async () => {

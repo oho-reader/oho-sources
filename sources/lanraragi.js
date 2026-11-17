@@ -99,7 +99,7 @@ function base64Utf8(value) {
   return result;
 }
 
-async function connection() {
+async function connection(context) {
   const raw = String((await oho.settings.get("baseUrl")) || "")
     .trim()
     .replace(/\/+$/, "");
@@ -113,7 +113,7 @@ async function connection() {
   const key = await oho.settings.get("apiKey");
   const headers = {};
   if (key) headers.Authorization = "Bearer " + base64Utf8(String(key));
-  return { base, origin: parsed.origin, prefix: parsed.path, headers };
+  return { base, origin: parsed.origin, prefix: parsed.path, headers, context };
 }
 
 async function request(config, path, params = {}, method = "GET") {
@@ -129,7 +129,7 @@ async function request(config, path, params = {}, method = "GET") {
         : { ...config.headers, "Content-Type": "application/x-www-form-urlencoded" },
     ...(method !== "GET" ? { body: query } : {}),
     responseType: "json",
-  });
+  }, config.context);
   // Do not include server bodies or URLs in errors: they may contain credentials.
   if (response.status === 401 || response.status === 403)
     fail("loginRequired", "LANraragi 拒绝访问，请检查 API Key 和服务器访问权限。");
@@ -229,9 +229,9 @@ async function loadCategories(config) {
   return items;
 }
 
-async function list(query, page, filters, categoryOverride, websiteDefault = false, hook = "getList") {
+async function list(query, page, filters, categoryOverride, websiteDefault = false, hook = "getList", context) {
   if (!Number.isSafeInteger(page) || page < 1) fail("invalidData", "页码必须为正整数。");
-  const config = await connection();
+  const config = await connection(context);
   const sort = filters.sort || "date_added:desc";
   for (const key of ["newOnly", "untaggedOnly"]) {
     if (filters[key] !== undefined && filters[key] !== "true" && filters[key] !== "false") {
@@ -459,8 +459,8 @@ function chapterLocation(comicId, chapterId) {
 }
 
 // Static category membership writes
-async function changeMembers(folderId, comicIds, method) {
-  const config = await connection();
+async function changeMembers(folderId, comicIds, method, context) {
+  const config = await connection(context);
   const path = "categories/" + encodeURIComponent(folderId);
   const category = await request(config, path);
   if (category.search) fail("unsupported", "动态分类由网站筛选规则决定，不能手动修改成员。");
@@ -527,9 +527,9 @@ defineSource({
   listFilters: filters,
   explore: [{ id: "library", title: "书库", target: { kind: "library" } }],
 
-  async onAction({ key }) {
+  async onAction({ key }, context) {
     if (key !== "connect") fail("unsupported", "未知操作。");
-    const config = await connection();
+    const config = await connection(context);
     // Optional connection check using the already saved server address/API Key.
     // Test the actual browse endpoint, including No-Fun Mode; keep this read-only.
     // Do not fetch categories or mutate settings/storage here.
@@ -538,12 +538,12 @@ defineSource({
     return { message: "连接成功" };
   },
 
-  async search({ query, page, filters = {} }) {
-    return list(String(query || "").trim(), page, filters, undefined, false, "search");
+  async search({ query, page, filters = {} }, context) {
+    return list(String(query || "").trim(), page, filters, undefined, false, "search", context);
   },
 
-  async getCategories() {
-    const items = await loadCategories(await connection());
+  async getCategories(_, context) {
+    const items = await loadCategories(await connection(context));
     return [
       { title: "书库", items: [{ title: "全部", target: { kind: "category", id: "all" } }] },
       ...(items.length
@@ -560,19 +560,19 @@ defineSource({
     ];
   },
 
-  async getList({ target, page, filters = {} }) {
+  async getList({ target, page, filters = {} }, context) {
     // Categories belong to explicit browse targets, never global settings.
     if (target && target.kind === "category") {
       if (typeof target.id !== "string" || !target.id.trim())
         fail("invalidData", "无效的分类 ID。");
-      return list("", page, filters, target.id);
+      return list("", page, filters, target.id, false, "getList", context);
     }
-    if (target && target.kind === "library") return list("", page, filters);
+    if (target && target.kind === "library") return list("", page, filters, undefined, false, "getList", context);
     fail("unsupported", "不支持的书库栏目。");
   },
 
-  async getFavoriteFolders() {
-    const config = await connection();
+  async getFavoriteFolders(_, context) {
+    const config = await connection(context);
     const categories = await request(config, "categories");
     if (!Array.isArray(categories)) fail("invalidData", "LANraragi 分类列表格式错误。");
     return categories.map((category) => ({
@@ -585,13 +585,13 @@ defineSource({
     }));
   },
 
-  async getFavoriteComics({ folderId, page }) {
+  async getFavoriteComics({ folderId, page }, context) {
     if (typeof folderId !== "string" || !folderId.trim())
       fail("invalidData", "无效的收藏文件夹 ID。");
-    return list("", page, {}, folderId, true, "getFavoriteComics");
+    return list("", page, {}, folderId, true, "getFavoriteComics", context);
   },
 
-  async getFavoriteStates({ comicIds }) {
+  async getFavoriteStates({ comicIds }, context) {
     // The host sends one four-request wave per hook to stay within its 30s budget.
     if (
       !Array.isArray(comicIds) ||
@@ -601,7 +601,7 @@ defineSource({
       fail("invalidData", "收藏状态批次最多四册，且漫画 ID 不能重复。");
     comicIds.forEach(requireComic);
     if (comicIds.length === 0) return [];
-    const config = await connection();
+    const config = await connection(context);
     const results = await Promise.all(
       comicIds.map(async (comicId) => {
         try {
@@ -637,39 +637,39 @@ defineSource({
     return results.map((result) => result.value);
   },
 
-  async createFavoriteFolder({ name }) {
+  async createFavoriteFolder({ name }, context) {
     if (typeof name !== "string" || !name.trim()) fail("invalidData", "名称不能为空。");
-    const result = await request(await connection(), "categories", { name: name.trim() }, "PUT");
+    const result = await request(await connection(context), "categories", { name: name.trim() }, "PUT");
     return { id: result.category_id };
   },
 
-  async renameFavoriteFolder({ folderId, name }) {
-    const config = await connection();
+  async renameFavoriteFolder({ folderId, name }, context) {
+    const config = await connection(context);
     const path = "categories/" + encodeURIComponent(folderId);
     const current = await request(config, path);
     if (typeof name !== "string" || !name.trim()) fail("invalidData", "名称不能为空。");
     await request(config, path, { name: name.trim(), pinned: current.pinned == 1 }, "PUT");
   },
 
-  async deleteFavoriteFolder({ folderId }) {
-    await request(await connection(), "categories/" + encodeURIComponent(folderId), {}, "DELETE");
+  async deleteFavoriteFolder({ folderId }, context) {
+    await request(await connection(context), "categories/" + encodeURIComponent(folderId), {}, "DELETE");
   },
 
-  async addFavorite({ folderId, comicIds }) {
-    await changeMembers(folderId, comicIds, "PUT");
+  async addFavorite({ folderId, comicIds }, context) {
+    await changeMembers(folderId, comicIds, "PUT", context);
   },
 
-  async removeFavorite({ folderId, comicIds }) {
-    await changeMembers(folderId, comicIds, "DELETE");
+  async removeFavorite({ folderId, comicIds }, context) {
+    await changeMembers(folderId, comicIds, "DELETE", context);
   },
 
-  async getComic({ comicId }) {
-    return metadata(await connection(), comicId);
+  async getComic({ comicId }, context) {
+    return metadata(await connection(context), comicId);
   },
 
-  async getChapter({ comicId, chapterId }) {
+  async getChapter({ comicId, chapterId }, context) {
     const { archiveId, sectionId } = chapterLocation(comicId, chapterId);
-    const config = await connection();
+    const config = await connection(context);
     if (isTank(comicId)) {
       const tank = await tankMetadata(config, comicId);
       if (!tank.archives.includes(archiveId))

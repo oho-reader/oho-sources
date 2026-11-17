@@ -76,8 +76,8 @@ function validateSource(source) {
   for (const hook of hooks) {
     if (!source[hook]) continue;
     const original = source[hook];
-    source[hook] = async function(args) {
-      const response = await original.call(source, args);
+    source[hook] = async function(args, context) {
+      const response = await original.call(source, args, context);
       const comics = hook === 'getComic' ? [response] : hook === 'getHome' ? response.sections.flatMap(section => section.comics) : response.items;
       for (const comic of comics) validateComic(source, comic, hook);
       if (hook === 'getComic') {

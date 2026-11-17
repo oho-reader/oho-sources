@@ -262,7 +262,7 @@ async function inspect(body, status) {
   if (typeof body === "string" && !body.trim())
     fail("permissionDenied", "站点返回空内容，可能无 EX 权限");
 }
-async function request(url, options = {}) {
+async function request(url, options = {}, diagnostic) {
   https(url);
   const ua = await oho.storage.get("authUA");
   const r = await oho.http.request({
@@ -274,7 +274,7 @@ async function request(url, options = {}) {
       ...(ua ? { "User-Agent": ua } : {}),
       ...options.headers,
     },
-  });
+  }, diagnostic);
   if (r.url) {
     const final = https(r.url);
     const initial = https(url);
@@ -430,9 +430,9 @@ async function parseComic(html, id, detail = false) {
   result.fields = packDisplayFields(detail ? "getComic" : "getList", fields);
   return result;
 }
-async function galleryHtml(comicId, base) {
+async function galleryHtml(comicId, base, diagnostic) {
   identity(comicId);
-  return request(base + "/g/" + comicId + "/", { headers: { Referer: base + "/" } });
+  return request(base + "/g/" + comicId + "/", { headers: { Referer: base + "/" } }, diagnostic);
 }
 // List navigation: cursors and seek anchors share the full request context.
 function contextToken(context, url) {
@@ -568,7 +568,7 @@ async function listing({
   rank = false,
   rankFilters = {},
   singlePage = false,
-}) {
+}, diagnostic) {
   if (singlePage && (cursor != null || seek != null))
     fail("invalidData", "固定单页列表不支持分页或定位");
   // Account changes invalidate anchors without embedding credentials in tokens.
@@ -582,7 +582,7 @@ async function listing({
   const url = seek
     ? seekUrl(seek, context, base, path, params, extras)
     : cursorUrl(cursor, context, base, path, params, extras);
-  const html = await request(url);
+  const html = await request(url, {}, diagnostic);
   const items = [];
   const seen = new Set();
   for (const row of await select(html, "table.itg > tbody > tr, div.gl1t")) {
@@ -689,9 +689,9 @@ function searchParams(queryText, values = {}) {
   }
   return params;
 }
-async function detail(comicId) {
+async function detail(comicId, diagnostic) {
   const { base } = await session();
-  return { base, html: await galleryHtml(comicId, base) };
+  return { base, html: await galleryHtml(comicId, base, diagnostic) };
 }
 async function pageCount(html) {
   for (const row of await select(html, "#gdd tr")) {
@@ -723,14 +723,19 @@ function readBudget(deadline) {
   if (remaining <= 0) fail("timeout", "图片解析预算耗尽，请重试");
   return { timeoutMs: Math.min(6000, remaining) };
 }
-async function thumbnailBatch(comicId, base, p = 0, scope = cacheScope, deadline = null) {
+async function thumbnailBatch(comicId, base, p = 0, scope = cacheScope, deadline = null, diagnostic) {
   const cacheKey = scope + "|" + base + "|" + comicId + "|" + p;
   const cached = batches.get(cacheKey);
-  if (cached && Date.now() - cached.time < 60000) return cached.promise;
+  if (cached && Date.now() - cached.time < 60000) {
+    if (diagnostic && cached.context !== diagnostic) await oho.log('Reusing cached thumbnail metadata', diagnostic,
+      {related: cached.context, cacheHit: true, comicId});
+    return cached.promise;
+  }
   const promise = (async () => {
     const html = await request(
       base + "/g/" + comicId + "/" + (p ? "?p=" + p : ""),
       readBudget(deadline),
+      diagnostic,
     );
     const entries = [];
     // Current layouts put gt100/gt200 on #gdt itself, with direct anchor children.
@@ -780,7 +785,7 @@ async function thumbnailBatch(comicId, base, p = 0, scope = cacheScope, deadline
     const next = links.filter((n) => n > p).sort((a, b) => a - b)[0];
     return { entries, next: next === undefined ? null : next, links };
   })();
-  bounded(batches, cacheKey, { time: Date.now(), promise });
+  bounded(batches, cacheKey, { time: Date.now(), promise, context: diagnostic });
   try {
     return await promise;
   } catch (e) {
@@ -788,14 +793,14 @@ async function thumbnailBatch(comicId, base, p = 0, scope = cacheScope, deadline
     throw e;
   }
 }
-async function pageKeys(comicId, pageIndex, base, scope, deadline) {
-  const firstBatch = await thumbnailBatch(comicId, base, 0, scope, deadline);
+async function pageKeys(comicId, pageIndex, base, scope, deadline, diagnostic) {
+  const firstBatch = await thumbnailBatch(comicId, base, 0, scope, deadline, diagnostic);
   const keyId = scope + "|" + base + "|" + comicId;
   if (!firstBatch.entries.length) fail("invalidData", "画廊没有缩略图");
   let state = keys.get(keyId);
   if (!state || Date.now() - state.time > 60000) {
     const promise = (async () => {
-      const html = await request(firstBatch.entries[0].url, readBudget(deadline));
+      const html = await request(firstBatch.entries[0].url, readBudget(deadline), diagnostic);
       const showkey = jsValue(html, "showkey");
       const mpvkey = jsValue(html, "mpvkey");
       if (showkey) return { showkey };
@@ -807,8 +812,11 @@ async function pageKeys(comicId, pageIndex, base, scope, deadline) {
       }
       fail("invalidData", "图片访问 key 缺失");
     })();
-    state = { time: Date.now(), promise };
+    state = { time: Date.now(), promise, context: diagnostic };
     bounded(keys, keyId, state);
+  } else if (diagnostic && state.context !== diagnostic) {
+    await oho.log('Reusing cached image access metadata', diagnostic,
+      {related: state.context, cacheHit: true, comicId});
   }
   let key;
   try {
@@ -827,18 +835,18 @@ async function pageKeys(comicId, pageIndex, base, scope, deadline) {
     const p = Math.floor(pageIndex / size);
     if (p < 1 || (!firstBatch.links.includes(p) && p > Math.max(0, ...firstBatch.links)))
       fail("invalidData", "缩略图分页无法定位");
-    const batch = await thumbnailBatch(comicId, base, p, scope, deadline);
+    const batch = await thumbnailBatch(comicId, base, p, scope, deadline, diagnostic);
     entry = batch.entries.find((e) => e.pageIndex === pageIndex);
     if (!entry) {
       // A stale first batch may describe the old per-page preference. Rebuild
       // once and verify absolute image-page IDs, never use array offset alone.
       batches.clear();
-      const fresh = await thumbnailBatch(comicId, base, 0, scope, deadline);
+      const fresh = await thumbnailBatch(comicId, base, 0, scope, deadline, diagnostic);
       entry = fresh.entries.find((e) => e.pageIndex === pageIndex);
       if (!entry && fresh.entries.length) {
         const newP = Math.floor(pageIndex / fresh.entries.length);
         if (newP > 0 && newP <= Math.max(0, ...fresh.links))
-          entry = (await thumbnailBatch(comicId, base, newP, scope, deadline)).entries.find(
+          entry = (await thumbnailBatch(comicId, base, newP, scope, deadline, diagnostic)).entries.find(
             (e) => e.pageIndex === pageIndex,
           );
       }
@@ -902,14 +910,14 @@ function jsValue(html, name) {
   }
   return null;
 }
-async function resolve(comicId, pageIndex, page, nl) {
+async function resolve(comicId, pageIndex, page, nl, diagnostic) {
   identity(comicId);
   if (!Number.isInteger(pageIndex) || pageIndex < 0 || page?.id !== String(pageIndex + 1))
     fail("invalidData", "阅读页面不匹配");
   const deadline = Date.now() + 24000;
   const { base } = await session();
   const scope = cacheScope;
-  const key = await pageKeys(comicId, pageIndex, base, scope, deadline);
+  const key = await pageKeys(comicId, pageIndex, base, scope, deadline, diagnostic);
   const body = {
     method: key.mpvkey ? "imagedispatch" : "showpage",
     gid: identity(comicId).gid,
@@ -924,7 +932,7 @@ async function resolve(comicId, pageIndex, page, nl) {
     body,
     responseType: "json",
     ...readBudget(deadline),
-  });
+  }, diagnostic);
   if (result.error) {
     if (/key/i.test(result.error)) {
       keys.clear();
@@ -949,8 +957,8 @@ async function resolve(comicId, pageIndex, page, nl) {
   };
 }
 // Favorites and account authentication
-async function favoriteState(comicId) {
-  const { html } = await detail(comicId);
+async function favoriteState(comicId, diagnostic) {
+  const { html } = await detail(comicId, diagnostic);
   const link = await first(html, "#favoritelink");
   if (!link) return { comicId, isFavorited: null, folderIds: null };
   if (/^Add to Favorites$/i.test(link.text.trim()))
@@ -984,8 +992,8 @@ function folderId(id, all = false) {
   if ((all && id === "all") || /^[0-9]$/.test(id)) return id;
   fail("invalidData", "无效收藏夹");
 }
-async function validateAccount() {
-  const forum = await request(FORUM + "/");
+async function validateAccount(diagnostic) {
+  const forum = await request(FORUM + "/", {}, diagnostic);
   const a = await first(forum, "#userlinks p.home b a");
   const m = /(?:\?|&)(?:showuser|u)=([1-9]\d*)/.exec(a?.attributes.href || "");
   if (!a?.text?.trim() || !m) fail("loginRequired", "论坛未确认登录身份");
@@ -995,7 +1003,7 @@ async function validateAccount() {
     ["ex", EX],
   ]) {
     try {
-      const html = await request(base + "/");
+      const html = await request(base + "/", {}, diagnostic);
       if (!(await first(html, "#nb")) || !(await first(html, ".itg, #searchbox, #dms")))
         fail("permissionDenied", "未识别站点访问页面");
       status[key] = true;
@@ -1011,7 +1019,7 @@ function cookieValue(value) {
     fail("invalidData", "Cookie 包含分隔符或控制字符");
   return value;
 }
-async function login(web, values = {}) {
+async function login(web, values = {}, diagnostic) {
   let candidate = {},
     ua = null;
   if (web) {
@@ -1084,7 +1092,7 @@ async function login(web, values = {}) {
     for (const base of [FORUM, EH, EX]) await oho.cookies.set(base + "/", candidate[base] || []);
     await oho.storage.set("authUA", ua);
     clearCache();
-    const status = await validateAccount();
+    const status = await validateAccount(diagnostic);
     if (status.uid !== uid) fail("loginRequired", "候选 Cookie 与论坛身份不匹配");
     await oho.storage.set("authStatus", status);
     return {
@@ -1354,7 +1362,7 @@ defineSource({
   async formatTagQuery({ namespace, name }) {
     return quoted(namespace, name);
   },
-  async search({ query: keyword, filters: values = {}, cursor = null, seek = null }) {
+  async search({ query: keyword, filters: values = {}, cursor = null, seek = null }, diagnostic) {
     const { base } = await session();
     const params = searchParams(keyword, values);
     return listing({
@@ -1364,9 +1372,9 @@ defineSource({
       context: JSON.stringify(["search", base, params]),
       cursor,
       seek,
-    });
+    }, diagnostic);
   },
-  async getList({ target, filters: values = {}, cursor = null, seek = null }) {
+  async getList({ target, filters: values = {}, cursor = null, seek = null }, diagnostic) {
     const s = await session();
     let base = s.base,
       path = "/",
@@ -1398,7 +1406,7 @@ defineSource({
       rank,
       rankFilters: values,
       singlePage: target.kind === "popular",
-    });
+    }, diagnostic);
   },
   async getCategories() {
     return [
@@ -1413,25 +1421,25 @@ defineSource({
       },
     ];
   },
-  async getComic({ comicId }) {
-    const { html } = await detail(comicId);
+  async getComic({ comicId }, diagnostic) {
+    const { html } = await detail(comicId, diagnostic);
     return parseComic(html, comicId, true);
   },
-  async getGallery({ comicId }) {
-    const { html } = await detail(comicId);
+  async getGallery({ comicId }, diagnostic) {
+    const { html } = await detail(comicId, diagnostic);
     const title = await text(html, "#gn");
     if (!title) fail("invalidData", "标题缺失");
     const count = await pageCount(html);
     return { title, pages: Array.from({ length: count }, (_, i) => ({ id: String(i + 1) })) };
   },
-  async getThumbnails({ comicId, cursor = null }) {
+  async getThumbnails({ comicId, cursor = null }, diagnostic) {
     identity(comicId);
     const { base } = await session();
     const context = JSON.stringify(["thumb", base, comicId]);
     const url = cursorUrl(cursor, context, base, "/g/" + comicId + "/", {}, ["p"]);
     const p = Number(query(url).p || 0);
     if (!Number.isInteger(p) || p < 0) fail("invalidData", "无效缩略图分页");
-    const batch = await thumbnailBatch(comicId, base, p);
+    const batch = await thumbnailBatch(comicId, base, p, undefined, undefined, diagnostic);
     return {
       items: batch.entries.map((e) => ({
         id: String(e.pageIndex + 1),
@@ -1444,14 +1452,14 @@ defineSource({
           : null,
     };
   },
-  async resolveImage({ comicId, pageIndex, page }) {
-    return resolve(comicId, pageIndex, page, null);
+  async resolveImage({ comicId, pageIndex, page }, diagnostic) {
+    return resolve(comicId, pageIndex, page, null, diagnostic);
   },
-  async onImageError({ comicId, pageIndex, page, request, attempt }) {
+  async onImageError({ comicId, pageIndex, page, request, attempt }, diagnostic) {
     const ctx = request?.retryContext;
     if (attempt > 3 || !ctx?.nl || ctx.comicId !== comicId || ctx.pageIndex !== pageIndex)
       return null;
-    return resolve(comicId, pageIndex, page, ctx.nl);
+    return resolve(comicId, pageIndex, page, ctx.nl, diagnostic);
   },
   async resolveCover({ url }) {
     https(url);
@@ -1459,11 +1467,11 @@ defineSource({
     const { base } = await session();
     return { url, headers: { Referer: base + "/" } };
   },
-  async getComments({ comicId, page }) {
+  async getComments({ comicId, page }, diagnostic) {
     identity(comicId);
     if (page > 1) return { items: [], totalPages: 1 };
     const { base } = await session();
-    const html = await request(base + "/g/" + comicId + "/?hc=1");
+    const html = await request(base + "/g/" + comicId + "/?hc=1", {}, diagnostic);
     const items = [];
     const occurrences = new Map();
     for (const row of await select(html, "div.c1")) {
@@ -1488,9 +1496,9 @@ defineSource({
     }
     return { items, totalPages: 1 };
   },
-  async getFavoriteFolders() {
+  async getFavoriteFolders(_, diagnostic) {
     const { base } = await session();
-    const html = await request(base + "/favorites.php");
+    const html = await request(base + "/favorites.php", {}, diagnostic);
     const names = new Map();
     for (const a of await select(html, "a[href], .fp[onclick]")) {
       const href =
@@ -1521,7 +1529,7 @@ defineSource({
       })),
     ];
   },
-  async getFavoriteComics({ folderId: id, cursor = null, seek = null }) {
+  async getFavoriteComics({ folderId: id, cursor = null, seek = null }, diagnostic) {
     folderId(id, true);
     const { base } = await session();
     const params = id === "all" ? {} : { favcat: id };
@@ -1532,9 +1540,9 @@ defineSource({
       context: JSON.stringify(["favorites", base, id]),
       cursor,
       seek,
-    });
+    }, diagnostic);
   },
-  async getFavoriteStates({ comicIds }) {
+  async getFavoriteStates({ comicIds }, diagnostic) {
     if (
       !Array.isArray(comicIds) ||
       comicIds.length > 4 ||
@@ -1545,7 +1553,7 @@ defineSource({
     const results = await Promise.all(
       comicIds.map(async (id) => {
         try {
-          return { value: await favoriteState(id) };
+          return { value: await favoriteState(id, diagnostic) };
         } catch (error) {
           return { error };
         }
@@ -1555,10 +1563,10 @@ defineSource({
     if (error) throw error;
     return results.map((r) => r.value);
   },
-  async setFavorite({ comicId, folderId: target }) {
+  async setFavorite({ comicId, folderId: target }, diagnostic) {
     identity(comicId);
     if (target !== null) folderId(target);
-    const before = await favoriteState(comicId);
+    const before = await favoriteState(comicId, diagnostic);
     if (before.isFavorited === null) fail("stateUnknown", "无法确定当前收藏状态，未写入");
     if (
       (target === null && before.isFavorited === false) ||
@@ -1579,14 +1587,14 @@ defineSource({
           "favcat=" +
           (target === null ? "favdel" : target) +
           "&favnote=&apply=Apply+Changes&update=1",
-      });
+      }, diagnostic);
     } catch (e) {
       failure = e;
     }
     // Never replay a mutation, even after timeout. Re-read this gallery only.
     let after;
     try {
-      after = await favoriteState(comicId);
+      after = await favoriteState(comicId, diagnostic);
     } catch (_) {
       fail("outcomeUnknown", "写入结果无法确认，请在网站核对后重试");
     }
@@ -1604,9 +1612,9 @@ defineSource({
       item.role === "login" ? { ...item, loggedIn: !!status?.uid } : item,
     );
   },
-  async onAction({ key, values = {} }) {
-    if (key === "webLogin") return login(true);
-    if (key === "cookieLogin") return login(false, values);
+  async onAction({ key, values = {} }, diagnostic) {
+    if (key === "webLogin") return login(true, {}, diagnostic);
+    if (key === "cookieLogin") return login(false, values, diagnostic);
     if (key === "logout") {
       await oho.cookies.clear();
       await oho.storage.remove("authUA");

@@ -4,12 +4,18 @@
 // Start with an @oho-source JSON block: id, name, version, apiVersion:1; optional author/description.
 // ID: <=128 chars, /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/, not 'local'; keep it stable across domain changes.
 // Call defineSource once; no host I/O at module scope. Standard JS is available, not Node/DOM.
-// Hooks accept one object and return a value or Promise. Host methods always return Promises.
+// Hooks accept arguments plus an opaque per-call SourceContext, and return a value or Promise.
+// Forward context through async helpers to oho.http.request(options, context) and oho.log(message, context).
+// Do not persist context or use a global current-context variable. New requests use their calling hook's context.
+// A shared promise/cache may retain its owner's context solely for related evidence:
+// await oho.log('Reusing gallery data', context, {related: cached.context, cacheHit: true});
+// Host methods always return Promises.
 // JSON crosses the bridge; binary data uses Uint8Array. No Date, BigInt, functions or cycles.
 // Runtime: 64 MiB JS heap, 2s synchronous work, 30s per hook (paused during WebView).
 // Timeouts destroy the runtime. Persist state explicitly; globals may disappear at any time.
 // Import trusted sources only. Replacing the same ID preserves data; uninstall clears settings/state/credentials/cookies, not library/history/downloads.
 
+/** @typedef {Readonly<object>} SourceContext Opaque identity supplied as the second hook argument. */
 /** @typedef {{[key: string]: Json}} JsonObject */
 /** @typedef {Array<Json>} JsonArray */
 /** @typedef {null | boolean | number | string | JsonArray | JsonObject} Json */
@@ -262,38 +268,38 @@
  * @property {Filter[]} [listFilters] Requires getList.
  * @property {ExploreEntry[]} [explore] Requires getList.
  * @property {Favorites} [favorites] Requires both favorites read hooks.
- * @property {(args: {comicId: string}) => Awaitable<Comic>} getComic Required.
- * @property {(args: {comicId: string}) => Awaitable<{items: Comic[]}>} [getRecommendations] Optional same-source recommendations; declare display capabilities for this hook. No pagination.
- * @property {(args: {comicId: string, chapterId: string}) => Awaitable<ReadingUnit>} [getChapter] Required in chapters mode.
- * @property {(args: {comicId: string}) => Awaitable<ReadingUnit>} [getGallery] Required in gallery mode.
- * @property {(args: ImageArgs) => Awaitable<ImageRequest>} resolveImage Required; called on demand for online reading and downloads.
- * @property {(args: ImageArgs & {request: ImageRequest, error: ImageFailure, attempt: number}) => Awaitable<ImageRequest | null>} [onImageError] Body transport failures only (network/timeout/5xx), at most 3 alternates; no automatic 4xx/business/write retries.
- * @property {(args: {bytes: Uint8Array, context: Json}) => Awaitable<Uint8Array>} [transformImage] Return final encoded image bytes; skip GIF/animation transforms.
- * @property {(args: {url: string}) => Awaitable<ImageRequest>} [resolveCover]
- * @property {(args: {comicId: string, cursor: string | null}) => Awaitable<ThumbnailPage>} [getThumbnails]
- * @property {(args: {query: string, filters: FilterValues} & ListNavigation) => Awaitable<ComicPage>} [search]
- * @property {(args: {target: Target, filters: FilterValues} & ListNavigation) => Awaitable<ComicPage>} [getList] Must work without prior category/home calls.
- * @property {(args: {}) => Awaitable<CategoryGroup[]>} [getCategories] Requires getList.
- * @property {(args: {target: Target}) => Awaitable<{sections: HomeSection[]}>} [getHome]
- * @property {(args: {target: Target}) => Awaitable<Filter[]>} [getListFilters] Replaces static filters for this target; [] clears them. Requires getList.
- * @property {(args: {comicId: string, isLiked: boolean}) => Awaitable<{isLiked: boolean, likesCount?: number | null}>} [setLike] Enables the detail like button. Desired state comes from current details (default false). Check login and business errors; submit toggle APIs exactly once, never replay writes. Return confirmed account state and optional fresh count; otherwise the host adjusts a known count by the state delta. Throw on failure/uncertain outcome; do not substitute favorites.
- * @property {(args: {comicId: string, page: number}) => Awaitable<CommentPage>} [getComments] Read-only.
- * @property {(args: {comicId: string, commentId: string, page: number}) => Awaitable<CommentPage>} [getCommentReplies] Requires getComments; read-only.
- * @property {(args: {input: string}) => Awaitable<{comicId: string} | null>} [resolveInput] Suggestions only, never intercepts normal search submission.
- * @property {(args: {namespace: string, name: string}) => Awaitable<string>} [formatTagQuery] One website query token; requires ehtag and search. Default namespace:name, quoting spaced names.
- * @property {(args: {}) => Awaitable<Setting[]>} [getSettings] Replaces static settings; refreshed after actions/saves.
- * @property {(args: {key: string, values: {[key: string]: string}}) => Awaitable<null | {message?: string}>} [onAction] Required for buttons. values contains temporary login inputs, otherwise {}.
- * @property {(args: {key: string, value: Json}) => Awaitable<null>} [onSettingChanged] Value already saved; throwing does not roll back. Source decides whether to clear credentials.
- * @property {(args: {}) => Awaitable<FavoriteFolder[]>} [getFavoriteFolders]
- * @property {(args: {folderId: string} & ListNavigation) => Awaitable<ComicPage>} [getFavoriteComics] Page mode requires totalPages. Preserve server order, no filters/sort argument.
- * @property {(args: {comicIds: string[]}) => Awaitable<FavoriteState[]>} [getFavoriteStates] At most 200 unique IDs; missing states remain unknown. State lookups use at most one request per comic (batch when available); never traverse folders/pages to guess membership. Lookup failure is an error, not an unsupported-state fallback.
- * @property {(args: {comicId: string, folderId: string | null}) => Awaitable<null>} [setFavorite] Single membership: explicit target folder, null removes. Presence-mode callers use the state loaded when opening the editor: only add an unfavorited comic or cancel a favorited one. Do not require an extra pre-write read. Use the write response; failures show a page error and user refresh reloads without replay or rollback.
- * @property {(args: {name: string}) => Awaitable<{id: string}>} [createFavoriteFolder]
- * @property {(args: {folderId: string, name: string}) => Awaitable<null>} [renameFavoriteFolder]
- * @property {(args: {folderId: string}) => Awaitable<null>} [deleteFavoriteFolder]
- * @property {(args: {folderId: string, comicIds: string[]}) => Awaitable<null>} [addFavorite] Explicit additions, including legitimate duplicate records where supported. Never assume additions are idempotent or automatically replay them.
- * @property {(args: {folderId: string, comicIds: string[]}) => Awaitable<null>} [removeFavorite] Remove known comic memberships for sources without separate record IDs.
- * @property {(args: {folderId: string, favoriteIds: string[]}) => Awaitable<null>} [removeFavoriteRecords] Remove exactly the selected records by favoriteId, without scanning for comic IDs. Preferred over removeFavorite for network list deletion; does not enable cancellation from comic details.
+ * @property {(args: {comicId: string}, context: SourceContext) => Awaitable<Comic>} getComic Required.
+ * @property {(args: {comicId: string}, context: SourceContext) => Awaitable<{items: Comic[]}>} [getRecommendations] Optional same-source recommendations; declare display capabilities for this hook. No pagination.
+ * @property {(args: {comicId: string, chapterId: string}, context: SourceContext) => Awaitable<ReadingUnit>} [getChapter] Required in chapters mode.
+ * @property {(args: {comicId: string}, context: SourceContext) => Awaitable<ReadingUnit>} [getGallery] Required in gallery mode.
+ * @property {(args: ImageArgs, context: SourceContext) => Awaitable<ImageRequest>} resolveImage Required; called on demand for online reading and downloads.
+ * @property {(args: ImageArgs & {request: ImageRequest, error: ImageFailure, attempt: number}, context: SourceContext) => Awaitable<ImageRequest | null>} [onImageError] Body transport failures only (network/timeout/5xx), at most 3 alternates; no automatic 4xx/business/write retries.
+ * @property {(args: {bytes: Uint8Array, context: Json}, context: SourceContext) => Awaitable<Uint8Array>} [transformImage] Return final encoded image bytes; skip GIF/animation transforms.
+ * @property {(args: {url: string}, context: SourceContext) => Awaitable<ImageRequest>} [resolveCover]
+ * @property {(args: {comicId: string, cursor: string | null}, context: SourceContext) => Awaitable<ThumbnailPage>} [getThumbnails]
+ * @property {(args: {query: string, filters: FilterValues} & ListNavigation, context: SourceContext) => Awaitable<ComicPage>} [search]
+ * @property {(args: {target: Target, filters: FilterValues} & ListNavigation, context: SourceContext) => Awaitable<ComicPage>} [getList] Must work without prior category/home calls.
+ * @property {(args: {}, context: SourceContext) => Awaitable<CategoryGroup[]>} [getCategories] Requires getList.
+ * @property {(args: {target: Target}, context: SourceContext) => Awaitable<{sections: HomeSection[]}>} [getHome]
+ * @property {(args: {target: Target}, context: SourceContext) => Awaitable<Filter[]>} [getListFilters] Replaces static filters for this target; [] clears them. Requires getList.
+ * @property {(args: {comicId: string, isLiked: boolean}, context: SourceContext) => Awaitable<{isLiked: boolean, likesCount?: number | null}>} [setLike] Enables the detail like button. Desired state comes from current details (default false). Check login and business errors; submit toggle APIs exactly once, never replay writes. Return confirmed account state and optional fresh count; otherwise the host adjusts a known count by the state delta. Throw on failure/uncertain outcome; do not substitute favorites.
+ * @property {(args: {comicId: string, page: number}, context: SourceContext) => Awaitable<CommentPage>} [getComments] Read-only.
+ * @property {(args: {comicId: string, commentId: string, page: number}, context: SourceContext) => Awaitable<CommentPage>} [getCommentReplies] Requires getComments; read-only.
+ * @property {(args: {input: string}, context: SourceContext) => Awaitable<{comicId: string} | null>} [resolveInput] Suggestions only, never intercepts normal search submission.
+ * @property {(args: {namespace: string, name: string}, context: SourceContext) => Awaitable<string>} [formatTagQuery] One website query token; requires ehtag and search. Default namespace:name, quoting spaced names.
+ * @property {(args: {}, context: SourceContext) => Awaitable<Setting[]>} [getSettings] Replaces static settings; refreshed after actions/saves.
+ * @property {(args: {key: string, values: {[key: string]: string}}, context: SourceContext) => Awaitable<null | {message?: string}>} [onAction] Required for buttons. values contains temporary login inputs, otherwise {}.
+ * @property {(args: {key: string, value: Json}, context: SourceContext) => Awaitable<null>} [onSettingChanged] Value already saved; throwing does not roll back. Source decides whether to clear credentials.
+ * @property {(args: {}, context: SourceContext) => Awaitable<FavoriteFolder[]>} [getFavoriteFolders]
+ * @property {(args: {folderId: string} & ListNavigation, context: SourceContext) => Awaitable<ComicPage>} [getFavoriteComics] Page mode requires totalPages. Preserve server order, no filters/sort argument.
+ * @property {(args: {comicIds: string[]}, context: SourceContext) => Awaitable<FavoriteState[]>} [getFavoriteStates] At most 200 unique IDs; missing states remain unknown. State lookups use at most one request per comic (batch when available); never traverse folders/pages to guess membership. Lookup failure is an error, not an unsupported-state fallback.
+ * @property {(args: {comicId: string, folderId: string | null}, context: SourceContext) => Awaitable<null>} [setFavorite] Single membership: explicit target folder, null removes. Presence-mode callers use the state loaded when opening the editor: only add an unfavorited comic or cancel a favorited one. Do not require an extra pre-write read. Use the write response; failures show a page error and user refresh reloads without replay or rollback.
+ * @property {(args: {name: string}, context: SourceContext) => Awaitable<{id: string}>} [createFavoriteFolder]
+ * @property {(args: {folderId: string, name: string}, context: SourceContext) => Awaitable<null>} [renameFavoriteFolder]
+ * @property {(args: {folderId: string}, context: SourceContext) => Awaitable<null>} [deleteFavoriteFolder]
+ * @property {(args: {folderId: string, comicIds: string[]}, context: SourceContext) => Awaitable<null>} [addFavorite] Explicit additions, including legitimate duplicate records where supported. Never assume additions are idempotent or automatically replay them.
+ * @property {(args: {folderId: string, comicIds: string[]}, context: SourceContext) => Awaitable<null>} [removeFavorite] Remove known comic memberships for sources without separate record IDs.
+ * @property {(args: {folderId: string, favoriteIds: string[]}, context: SourceContext) => Awaitable<null>} [removeFavoriteRecords] Remove exactly the selected records by favoriteId, without scanning for comic IDs. Preferred over removeFavorite for network list deletion; does not enable cancellation from comic details.
  */
 
 /**
@@ -367,11 +373,11 @@
  * Host errors include networkError, timeout, invalidData, limitExceeded, unsupported,
  * cancelled, busy, verificationRequired, notReady, scriptError and runtimeClosed.
  * Sources may throw any code (e.g. loginRequired/notFound/stateUnknown/outcomeUnknown).
- * Never log credentials, tokens, cookies or plaintext secrets.
+ * The host records local request/response evidence. Source messages should add business context, not duplicate transport logs.
  * @typedef {Object} Oho
  * @property {number} apiVersion
  * @property {new (code: string, message: string) => Error & {code: string}} Error
- * @property {{request: (options: HttpRequest) => Promise<HttpResponse>}} http At most 8 concurrent requests per source.
+ * @property {{request: (options: HttpRequest, context?: SourceContext) => Promise<HttpResponse>}} http At most 8 concurrent requests per source.
  * @property {{select: (html: string, selector: string) => Promise<HtmlNode[]>}} html HTML <=8 MiB, <=10000 matches.
  * @property {{get: (key: string) => Promise<Json>}} settings Read-only saved values/defaults; never login form inputs.
  * @property {SourceStorage} storage Private JSON state.
@@ -380,7 +386,7 @@
  * @property {{open: (options: WebViewOptions) => Promise<WebViewResult>}} webview Android/iOS login or verification; no automatic request replay.
  * @property {CryptoTools} crypto Background work; global queue limit 4, otherwise busy.
  * @property {ImageTools} image Background work; global queue limit 4, otherwise busy.
- * @property {(message: string) => Promise<null>} log
+ * @property {(message: string, context?: SourceContext, fields?: Object) => Promise<null>} log Structured JSON fields; optional related:SourceContext links reused work without merging independent operations.
  */
 
 // Documentation declarations, not implementations. The host supplies both globals.

@@ -163,8 +163,10 @@ defineSource({
   // A seek call replaces page/cursor with {seek:{anchor,kind,value,direction,unit?}}.
   // Validate anchors/cursors against the full list/account/domain context.
 
-  async getComic({ comicId }) {
+  async getComic({ comicId }, context) {
     requireComic(comicId);
+    // Pass context through your helpers: await requestComic(comicId, context).
+    // Their HTTP calls use oho.http.request(options, context), including retries.
     // Fetch detail and ALL directory pages here, concurrently when independent.
     // Chapters are complete, ascending, with finite order and stable unique IDs.
     // Gallery-mode details omit chapters; never load body images for this hook.
@@ -175,7 +177,7 @@ defineSource({
 
   // Optional: the App loads this independently alongside details. Throw on failure;
   // the section shows its own error/retry without blocking reading. [] means no recommendations.
-  async getRecommendations({ comicId }) {
+  async getRecommendations({ comicId }, context) {
     requireComic(comicId);
     return { items: [] };
   },
@@ -346,7 +348,10 @@ defineSource({
 });
 
 // Inside hooks: HTTP errors are responses, not exceptions; inspect business errors too.
-// const response = await oho.http.request({url:'https://example.org/api',responseType:'json',timeoutMs:8000});
+// Hooks receive (args, context); pass it locally across awaits, never through a global current-context variable.
+// For shared work, retain its owner's context beside the cached promise and tell the host when reusing it:
+// await oho.log('Reusing gallery data', context, {related: cached.context, cacheHit: true});
+// const response = await oho.http.request({url:'https://example.org/api',responseType:'json',timeoutMs:8000}, context);
 // if (response.status === 401) throw new oho.Error('loginRequired','Please log in');
 // const nodes = await oho.html.select(html, '.comic a'); // [{text,html,attributes}]
 // const bytes = await oho.crypto.encode('abc'); // utf8; also hex/base64 input text
@@ -354,4 +359,4 @@ defineSource({
 // const signature = await oho.crypto.hmacSha256({bytes,key:rawKey});
 // const hex = await oho.crypto.decode(signature,'hex');
 // const plain = await oho.crypto.aesEcbDecrypt({bytes:cipher,key:rawKey,padding:'pkcs7'});
-// await oho.log('Diagnostic message'); // Never log passwords, keys, tokens or cookies.
+// await oho.log('Useful source diagnostic message', context);
