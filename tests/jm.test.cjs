@@ -33,6 +33,9 @@ function loadSource(respond, initialStorage = []) {
         async request({ url, headers, body }) {
           const time = headers.tokenparam.split(",")[0];
           const data = respond(new URL(url), body);
+          if (data && typeof data === "object" && Object.prototype.hasOwnProperty.call(data, "__rawEnvelope")) {
+            return { status: 200, body: JSON.stringify(data.__rawEnvelope) };
+          }
           const key = crypto.createHash("md5").update(time + "185Hcomic3PAPP7R").digest("hex");
           const cipher = crypto.createCipheriv("aes-256-ecb", Buffer.from(key), null);
           const encrypted = Buffer.concat([cipher.update(JSON.stringify(data)), cipher.final()]);
@@ -263,4 +266,78 @@ test("unknown home section types do not fabricate category navigation", async ()
   const { sections } = await source.getHome();
   assert.equal(sections.length, 1);
   assert.equal(sections[0].more, null);
+});
+
+test("daily check-in confirms empty-array /daily_chk response via /daily readback", async () => {
+  const requests = [];
+  let signed = false;
+  const source = loadSource((url, body) => {
+    requests.push([url.pathname, body]);
+    if (url.pathname === "/daily") {
+      assert.equal(url.searchParams.get("user_id"), "42");
+      return {
+        daily_id: 74,
+        record: [[
+          { date: "28", signed: false, bonus: false },
+          { date: "29", signed, bonus: true },
+          { date: "30", signed: null, bonus: false },
+        ]],
+      };
+    }
+    assert.equal(url.pathname, "/daily_chk");
+    assert.equal(body, "user_id=42&daily_id=74");
+    signed = true;
+    return { __rawEnvelope: { code: 200, data: [] } };
+  }, [["uid", "42"]]);
+  assert.deepEqual(plain(await source.onAction({ key: "dailyCheckIn" })), { message: "签到成功" });
+  assert.deepEqual(requests, [
+    ["/daily", undefined],
+    ["/daily_chk", "user_id=42&daily_id=74"],
+    ["/daily", undefined],
+  ]);
+  assert.deepEqual(plain(await source.onAction({ key: "dailyCheckIn" })), { message: "今天已经签到" });
+  assert.equal(requests.length, 3);
+});
+
+test("daily check-in rejects unconfirmed empty-array /daily_chk when /daily stays unsigned", async () => {
+  const requests = [];
+  const source = loadSource((url, body) => {
+    requests.push(url.pathname);
+    if (url.pathname === "/daily") {
+      return {
+        daily_id: 74,
+        record: [[
+          { date: "29", signed: false, bonus: true },
+          { date: "30", signed: null, bonus: false },
+        ]],
+      };
+    }
+    assert.equal(url.pathname, "/daily_chk");
+    assert.equal(body, "user_id=42&daily_id=74");
+    return { __rawEnvelope: { code: 200, data: [] } };
+  }, [["uid", "42"]]);
+  await assert.rejects(source.onAction({ key: "dailyCheckIn" }), { code: "outcomeUnknown" });
+  assert.deepEqual(requests, ["/daily", "/daily_chk", "/daily"]);
+});
+
+test("daily check-in short-circuits when /daily already shows today signed", async () => {
+  const requests = [];
+  const source = loadSource((url) => {
+    requests.push(url.pathname);
+    assert.equal(url.pathname, "/daily");
+    return {
+      daily_id: 74,
+      record: [[
+        { date: "29", signed: true, bonus: true },
+        { date: "30", signed: null, bonus: false },
+      ]],
+    };
+  }, [["uid", "42"]]);
+  assert.deepEqual(plain(await source.onAction({ key: "dailyCheckIn" })), { message: "今天已经签到" });
+  assert.deepEqual(requests, ["/daily"]);
+});
+
+test("non-checkin endpoints still reject empty-array data", async () => {
+  const source = loadSource(() => ({ __rawEnvelope: { code: 200, data: [] } }));
+  await assert.rejects(source.getComic({ comicId: "123" }), { code: "requestFailed" });
 });

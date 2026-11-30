@@ -255,7 +255,7 @@ async function jmAuthenticate(username, password, epoch, expectedUid, deadline, 
   jmCheckAuth(epoch);
   jmAuthRevision++;
 }
-async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline, diagnostic) {
+async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline, diagnostic, allowPlainData = false) {
   // Auth mutations are serialized, so reads/writes cannot use half-updated cookies.
   // /login itself runs inside that queue and must not await its own completion.
   if (path !== "/login") await jmAuthTail;
@@ -327,11 +327,16 @@ async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline
     error.jmRejected = true;
     throw error;
   }
-  if (typeof envelope.data !== "string")
+  if (typeof envelope.data !== "string") {
+    if (allowPlainData && envelope.data !== null && typeof envelope.data === "object") {
+      jmCheckAuth(epoch);
+      return envelope.data;
+    }
     throw jmError(
       "requestFailed",
       String(envelope.errorMsg || envelope.msg || "JM 未返回有效数据"),
     );
+  }
   const data = await jmDecrypt(envelope.data, time + "185Hcomic3PAPP7R");
   jmCheckAuth(epoch);
   return data;
@@ -525,6 +530,19 @@ async function jmState(comicId, diagnostic) {
   return { comicId: jmId(comicId), isFavorited, folderIds: isFavorited === false ? [] : null };
 }
 // Account mutations: check-in and explicit favorite writes
+function jmDailySigned(record) {
+  if (!record || !Array.isArray(record.record)) return null;
+  let latest = null;
+  const visit = (list) => {
+    for (const entry of list) {
+      if (Array.isArray(entry)) visit(entry);
+      else if (entry && typeof entry === "object" && typeof entry.signed === "boolean")
+        latest = entry.signed;
+    }
+  };
+  visit(record.record);
+  return latest;
+}
 async function jmDaily(automatic, diagnostic) {
   const uid = await oho.storage.get("uid");
   if (!uid) {
@@ -544,38 +562,41 @@ async function jmDaily(automatic, diagnostic) {
     if (automatic && (await oho.storage.get(key("lastCheckInAttemptDate"))) === today)
       return "今天已尝试自动签到，可手动重试";
     await oho.storage.set(key("lastCheckInAttemptDate"), today);
+    const dailyPath = "/daily?user_id=" + encodeURIComponent(String(uid));
+    const timeoutMs = automatic ? 2000 : 8000;
     try {
       const record = jmObject(
-        await jmRaw(
-          "/daily?user_id=" + encodeURIComponent(String(uid)),
-          undefined,
-          automatic ? 2000 : 8000,
-          undefined, undefined, diagnostic,
-        ),
+        await jmRaw(dailyPath, undefined, timeoutMs, undefined, undefined, diagnostic),
       );
       if (record.daily_id === undefined || record.daily_id === null)
         throw jmError("invalidData", "JM 未返回签到活动编号");
-      const result = jmWriteResult(
-        await jmRaw(
-          "/daily_chk",
-          "user_id=" +
-            encodeURIComponent(String(uid)) +
-            "&daily_id=" +
-            encodeURIComponent(String(record.daily_id)),
-          automatic ? 2000 : 8000,
-          undefined, undefined, diagnostic,
-        ),
+      if (jmDailySigned(record) === true) {
+        await oho.storage.set(key("lastCheckInDate"), today);
+        await oho.storage.set(key("checkInMessage"), "今天已经签到");
+        return "今天已经签到";
+      }
+      await jmRaw(
+        "/daily_chk",
+        "user_id=" +
+          encodeURIComponent(String(uid)) +
+          "&daily_id=" +
+          encodeURIComponent(String(record.daily_id)),
+        timeoutMs,
+        undefined,
+        undefined,
+        diagnostic,
+        true,
       );
-      if (typeof result.msg !== "string" || !result.msg.trim())
-        throw jmError("invalidData", "JM 未返回签到结果");
-      if (
-        result.status !== "ok" &&
-        !/Jcoin|EXP|成功|已[經经].*簽到|已[经經].*签到/.test(result.msg)
-      )
-        throw jmError("requestFailed", result.msg);
+      // JM's /daily_chk returns {"code":200,"data":[]} with no message,
+      // including for unauthenticated requests; confirm via /daily.
+      const after = jmObject(
+        await jmRaw(dailyPath, undefined, timeoutMs, undefined, undefined, diagnostic),
+      );
+      if (jmDailySigned(after) === false)
+        throw jmError("outcomeUnknown", "JM 未确认签到成功，请检查登录状态后重试");
       await oho.storage.set(key("lastCheckInDate"), today);
-      await oho.storage.set(key("checkInMessage"), result.msg);
-      return result.msg;
+      await oho.storage.set(key("checkInMessage"), "签到成功");
+      return "签到成功";
     } catch (error) {
       await oho.storage.set(key("checkInMessage"), "签到失败，请手动重试");
       throw error;
