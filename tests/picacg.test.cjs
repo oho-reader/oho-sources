@@ -345,3 +345,67 @@ for (const properties of [{pagesCount: -1}, {pagesCount: "invalid"}, {likesCount
     await assert.rejects(source.getComic({comicId}), {code: "invalidData"});
   });
 }
+
+test("Picacg comments tolerate blank content, missing user/name, and malformed avatar", async () => {
+  const commentIds = ["1", "2", "3", "4"].map(n => n.repeat(24));
+  const {source} = loadSource(() => ({
+    comments: {
+      pages: 2,
+      docs: [
+        {
+          _id: commentIds[0],
+          content: "   \n ",
+          _user: { name: "Reader", avatar: { fileServer: "https://images.example", path: "a.jpg" } },
+          created_at: "2026-01-01T00:00:00.000Z",
+          commentsCount: 3,
+        },
+        {
+          _id: commentIds[1],
+          content: "Normal comment",
+          _user: { name: "   ", avatar: { fileServer: "", path: "" } },
+        },
+        {
+          _id: commentIds[2],
+          content: "Orphaned user comment",
+          _user: null,
+        },
+        {
+          _id: commentIds[3],
+          content: null,
+          _user: { name: "Another" },
+        },
+      ],
+    },
+  }));
+  const result = await source.getComments({ comicId, page: 1 });
+  assert.equal(result.totalPages, 2);
+  assert.equal(result.items.length, 4);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.items[0])), {
+    id: commentIds[0],
+    author: "Reader",
+    content: "（空评论）",
+    avatarUrl: "https://images.example/static/a.jpg",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    replyCount: 3,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(result.items[1])), {
+    id: commentIds[1],
+    author: "匿名",
+    content: "Normal comment",
+    replyCount: 0,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(result.items[2])), {
+    id: commentIds[2],
+    author: "匿名",
+    content: "Orphaned user comment",
+    replyCount: 0,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(result.items[3])), {
+    id: commentIds[3],
+    author: "Another",
+    content: "（空评论）",
+    replyCount: 0,
+  });
+  const replies = await source.getCommentReplies({ comicId, commentId: commentIds[0], page: 1 });
+  assert.equal(replies.items.length, 4);
+});

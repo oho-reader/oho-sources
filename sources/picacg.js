@@ -473,20 +473,28 @@ function picaComments(value) {
     totalPages: data.pages,
     items: data.docs.map((value) => {
       const comment = picaObject(value),
-        user = picaObject(comment._user);
+        user =
+          comment._user && typeof comment._user === "object" && !Array.isArray(comment._user)
+            ? comment._user
+            : null;
       const createdAt = picaText(comment.created_at);
       const validDate =
         createdAt &&
         /(?:Z|[+-]\d{2}:\d{2})$/i.test(createdAt) &&
         Number.isFinite(Date.parse(createdAt));
-      const author = picaText(user.name),
-        content = picaText(comment.content);
-      if (!author || !content) throw picaError("invalidData", "哔咔评论内容缺失");
+      const author = picaText(user && user.name) || "匿名";
+      const content = picaText(comment.content) || "（空评论）";
+      let avatarUrl = null;
+      if (user && user.avatar) {
+        try {
+          avatarUrl = picaMedia(user.avatar);
+        } catch (_) {}
+      }
       return {
         id: picaId(comment._id),
         author,
         content,
-        ...(user.avatar ? { avatarUrl: picaMedia(user.avatar) } : {}),
+        ...(avatarUrl ? { avatarUrl } : {}),
         ...(validDate ? { createdAt } : createdAt ? { timeText: createdAt } : {}),
         replyCount: picaCount(comment.commentsCount) ?? 0,
       };
