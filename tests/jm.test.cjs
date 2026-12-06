@@ -5,9 +5,11 @@ const { readFileSync } = require("node:fs");
 const { test } = require("node:test");
 const { runInNewContext } = require("node:vm");
 
-function loadSource(respond, initialStorage = []) {
+function loadSource(respond, initialStorage = [], options = {}) {
   let source;
   const storage = new Map(initialStorage);
+  const secrets = new Map(options.secrets || []);
+  let cookies = (options.cookies || []).slice();
   runInNewContext(readFileSync(`${__dirname}/../sources/jm.js`, "utf8"), {
     defineSource(value) { source = validateSource(value); },
     oho: {
@@ -20,6 +22,19 @@ function loadSource(respond, initialStorage = []) {
         async set(key, value) { storage.set(key, value); },
         async remove(key) { storage.delete(key); },
       },
+      ...(options.secrets || options.cookies
+        ? {
+            secrets: {
+              async get(key) { return secrets.get(key); },
+              async set(key, value) { secrets.set(key, value); },
+              async remove(key) { secrets.delete(key); },
+            },
+            cookies: {
+              async get() { return cookies; },
+              async clear() { cookies = []; },
+            },
+          }
+        : {}),
       crypto: {
         async encode(text, encoding = "utf8") { return Buffer.from(text, encoding); },
         async decode(bytes, encoding = "utf8") { return Buffer.from(bytes).toString(encoding); },
@@ -340,4 +355,74 @@ test("daily check-in short-circuits when /daily already shows today signed", asy
 test("non-checkin endpoints still reject empty-array data", async () => {
   const source = loadSource(() => ({ __rawEnvelope: { code: 200, data: [] } }));
   await assert.rejects(source.getComic({ comicId: "123" }), { code: "requestFailed" });
+});
+
+test("daily check-in re-authenticates when active domain has no cookies", async () => {
+  const requests = [];
+  let authed = false;
+  let signed = false;
+  const source = loadSource(
+    (url, body) => {
+      requests.push(url.pathname);
+      if (url.pathname === "/login") {
+        authed = true;
+        return { uid: "42" };
+      }
+      if (url.pathname === "/daily") {
+        return {
+          daily_id: 75,
+          record: [[{ date: "06", signed, bonus: false }]],
+        };
+      }
+      assert.equal(url.pathname, "/daily_chk");
+      assert.equal(body, "user_id=42&daily_id=75");
+      if (authed) {
+        signed = true;
+        return { msg: "Jcoin:10 EXP:10" };
+      }
+      return { __rawEnvelope: { code: 200, data: [] } };
+    },
+    [["uid", "42"]],
+    {
+      secrets: [["credentials", { uid: "42", username: "u", password: "p" }]],
+      cookies: [],
+    },
+  );
+  assert.deepEqual(plain(await source.onAction({ key: "dailyCheckIn" })), {
+    message: "Jcoin:10 EXP:10",
+  });
+  assert.deepEqual(requests, ["/login", "/daily", "/daily_chk"]);
+});
+
+test("daily check-in refreshes expired session and retries when /daily stays unsigned", async () => {
+  const requests = [];
+  let authed = false;
+  let signed = false;
+  const source = loadSource(
+    (url) => {
+      requests.push(url.pathname);
+      if (url.pathname === "/login") {
+        authed = true;
+        return { uid: "42" };
+      }
+      if (url.pathname === "/daily") {
+        return {
+          daily_id: 75,
+          record: [[{ date: "06", signed, bonus: false }]],
+        };
+      }
+      assert.equal(url.pathname, "/daily_chk");
+      if (authed) signed = true;
+      return { __rawEnvelope: { code: 200, data: [] } };
+    },
+    [["uid", "42"]],
+    {
+      secrets: [["credentials", { uid: "42", username: "u", password: "p" }]],
+      cookies: [{ name: "AVS", value: "stale" }],
+    },
+  );
+  assert.deepEqual(plain(await source.onAction({ key: "dailyCheckIn" })), {
+    message: "签到成功",
+  });
+  assert.deepEqual(requests, ["/daily", "/daily_chk", "/daily", "/login", "/daily_chk", "/daily"]);
 });

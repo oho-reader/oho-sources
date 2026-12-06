@@ -442,54 +442,57 @@ async function jmRaw(path, body, timeoutMs = 8000, epoch = jmAuthEpoch, deadline
   jmCheckAuth(epoch);
   return data;
 }
-async function jmRead(path, diagnostic) {
+async function jmEnsureRelogin(epoch, uid, revision, deadline, diagnostic, fallbackError) {
+  jmCheckAuth(epoch);
+  if (revision === jmAuthRevision) {
+    if (!jmRelogin) {
+      jmRelogin = jmQueueAuth(async () => {
+        jmCheckAuth(epoch);
+        if (revision !== jmAuthRevision) return;
+        const credentials = oho.secrets ? await oho.secrets.get("credentials") : null;
+        if (
+          !credentials ||
+          credentials.uid !== String(uid) ||
+          typeof credentials.username !== "string" ||
+          !credentials.username ||
+          typeof credentials.password !== "string" ||
+          !credentials.password
+        )
+          throw fallbackError;
+        await jmAuthenticate(
+          credentials.username,
+          credentials.password,
+          epoch,
+          String(uid),
+          deadline,
+          diagnostic,
+        );
+      });
+    }
+    const pending = jmRelogin;
+    try {
+      await pending;
+    } finally {
+      if (jmRelogin === pending) jmRelogin = null;
+    }
+  }
+  jmCheckAuth(epoch);
+}
+async function jmRead(path, diagnostic, timeoutMs = 8000) {
   const epoch = jmAuthEpoch,
-    deadline = Date.now() + 18000;
+    deadline = Date.now() + (timeoutMs < 8000 ? timeoutMs : 18000);
   await jmAuthTail;
   jmCheckAuth(epoch);
   const uid = await oho.storage.get("uid"),
     revision = jmAuthRevision;
   try {
-    return await jmRaw(path, undefined, 8000, epoch, deadline, diagnostic);
+    return await jmRaw(path, undefined, timeoutMs, epoch, deadline, diagnostic);
   } catch (error) {
     // Only the explicit membership-expired response is safe to interpret as 401 auth.
     if (error.code !== "loginRequired" || !uid) throw error;
-    jmCheckAuth(epoch);
-    if (revision === jmAuthRevision) {
-      if (!jmRelogin) {
-        jmRelogin = jmQueueAuth(async () => {
-          jmCheckAuth(epoch);
-          if (revision !== jmAuthRevision) return;
-          const credentials = await oho.secrets.get("credentials");
-          if (
-            !credentials ||
-            credentials.uid !== String(uid) ||
-            typeof credentials.username !== "string" ||
-            !credentials.username ||
-            typeof credentials.password !== "string" ||
-            !credentials.password
-          )
-            throw error;
-          await jmAuthenticate(
-            credentials.username,
-            credentials.password,
-            epoch,
-            String(uid),
-            deadline,
-            diagnostic,
-          );
-        });
-      }
-      const pending = jmRelogin;
-      try {
-        await pending;
-      } finally {
-        if (jmRelogin === pending) jmRelogin = null;
-      }
-    }
-    jmCheckAuth(epoch);
+    await jmEnsureRelogin(epoch, uid, revision, deadline, diagnostic, error);
     // One retry only. Raw POST mutations never pass through this retry path.
-    return jmRaw(path, undefined, 8000, epoch, deadline, diagnostic);
+    return jmRaw(path, undefined, timeoutMs, epoch, deadline, diagnostic);
   }
 }
 async function jmApi(path, body, diagnostic) {
@@ -665,9 +668,34 @@ async function jmDaily(automatic, diagnostic) {
     await oho.storage.set(key("lastCheckInAttemptDate"), today);
     const dailyPath = "/daily?user_id=" + encodeURIComponent(String(uid));
     const timeoutMs = automatic ? 2000 : 8000;
+    let relogged = false;
+    const ensureSession = async (fallbackError) => {
+      if (relogged || !oho.secrets) return false;
+      const epoch = jmAuthEpoch;
+      const revision = jmAuthRevision;
+      const deadline = Date.now() + (automatic ? 4000 : 18000);
+      relogged = true;
+      try {
+        await jmEnsureRelogin(epoch, uid, revision, deadline, diagnostic, fallbackError);
+        return true;
+      } catch (err) {
+        if (err === fallbackError) return false;
+        throw err;
+      }
+    };
     try {
+      // /daily and /daily_chk return HTTP 200 even without a session cookie for
+      // the active API domain (for example right after switching or refreshing
+      // domains). Re-authenticate on the active domain when it has no cookies.
+      if (oho.cookies && oho.secrets) {
+        const context = await jmContext(true, diagnostic);
+        const cookies = await oho.cookies.get(context.base);
+        if (!Array.isArray(cookies) || !cookies.length) {
+          await ensureSession(null);
+        }
+      }
       const record = jmObject(
-        await jmRaw(dailyPath, undefined, timeoutMs, undefined, undefined, diagnostic),
+        await jmRead(dailyPath, diagnostic, timeoutMs),
       );
       if (record.daily_id === undefined || record.daily_id === null)
         throw jmError("invalidData", "JM 未返回签到活动编号");
@@ -676,23 +704,46 @@ async function jmDaily(automatic, diagnostic) {
         await oho.storage.set(key("checkInMessage"), "今天已经签到");
         return "今天已经签到";
       }
-      await jmRaw(
-        "/daily_chk",
-        "user_id=" +
-          encodeURIComponent(String(uid)) +
-          "&daily_id=" +
-          encodeURIComponent(String(record.daily_id)),
-        timeoutMs,
-        undefined,
-        undefined,
-        diagnostic,
-        true,
-      );
+      const submitCheckIn = () =>
+        jmRaw(
+          "/daily_chk",
+          "user_id=" +
+            encodeURIComponent(String(uid)) +
+            "&daily_id=" +
+            encodeURIComponent(String(record.daily_id)),
+          timeoutMs,
+          undefined,
+          undefined,
+          diagnostic,
+          true,
+        );
+      let chk = await submitCheckIn();
+      if (chk && !Array.isArray(chk) && typeof chk.msg === "string" && chk.msg.trim()) {
+        const msg = chk.msg.trim();
+        await oho.storage.set(key("lastCheckInDate"), today);
+        await oho.storage.set(key("checkInMessage"), msg);
+        return msg;
+      }
       // JM's /daily_chk returns {"code":200,"data":[]} with no message,
-      // including for unauthenticated requests; confirm via /daily.
-      const after = jmObject(
-        await jmRaw(dailyPath, undefined, timeoutMs, undefined, undefined, diagnostic),
+      // including for unauthenticated/expired sessions; confirm via /daily.
+      let after = jmObject(
+        await jmRead(dailyPath, diagnostic, timeoutMs),
       );
+      if (jmDailySigned(after) === false && !relogged) {
+        // The active domain's cookie may have expired without triggering 401.
+        if (await ensureSession(null)) {
+          chk = await submitCheckIn();
+          if (chk && !Array.isArray(chk) && typeof chk.msg === "string" && chk.msg.trim()) {
+            const msg = chk.msg.trim();
+            await oho.storage.set(key("lastCheckInDate"), today);
+            await oho.storage.set(key("checkInMessage"), msg);
+            return msg;
+          }
+          after = jmObject(
+            await jmRead(dailyPath, diagnostic, timeoutMs),
+          );
+        }
+      }
       if (jmDailySigned(after) === false)
         throw jmError("outcomeUnknown", "JM 未确认签到成功，请检查登录状态后重试");
       await oho.storage.set(key("lastCheckInDate"), today);
