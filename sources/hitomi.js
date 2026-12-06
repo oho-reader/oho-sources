@@ -73,7 +73,7 @@ let routingLoad;
 let activeRequests = 0;
 const requestWaiters = [];
 async function withRequestSlot(action) {
-  if (activeRequests < 4) activeRequests++;
+  if (activeRequests < 6) activeRequests++;
   else await new Promise((resolve) => requestWaiters.push(resolve));
   try {
     return await action();
@@ -101,7 +101,7 @@ function remember(cache, key, value, limit) {
   while (cache.size > limit) cache.delete(cache.keys().next().value);
   return value;
 }
-async function pool(items, action, concurrency = 4) {
+async function pool(items, action, concurrency = 6) {
   const result = new Array(items.length);
   let next = 0;
   await Promise.all(
@@ -225,7 +225,7 @@ async function nozomi(state, page = null, context) {
   return { ids, count };
 }
 // Bound temporary HTTP buffers independently of the complete index size.
-const chunkBytes = 65536;
+const chunkBytes = 524288;
 const maxIndexBytes = 8000000;
 async function rangeBytes(path, offset, length, context) {
   if (
@@ -404,13 +404,20 @@ function parseQuery(query) {
   if (tokens.length > 63) fail("搜索条件过多", "limitExceeded");
   return { positive, negative, groups };
 }
+let indexVersionCache = { value: null, expiresAt: 0 };
 async function matchingIds(parsed, state, context) {
   const allTerms = [...parsed.positive, ...parsed.negative, ...parsed.groups.flat()];
   let version;
   if (allTerms.some((term) => !term.namespace)) {
-    const response = await request("galleriesindex/version?_=" + Date.now(), {}, context);
-    version = String(response.body).trim();
-    if (response.status !== 200 || !/^[0-9]+$/.test(version)) fail("无效的搜索索引版本");
+    const now = Date.now();
+    if (indexVersionCache.value && now < indexVersionCache.expiresAt) {
+      version = indexVersionCache.value;
+    } else {
+      const response = await request("galleriesindex/version?_=" + now, {}, context);
+      version = String(response.body).trim();
+      if (response.status !== 200 || !/^[0-9]+$/.test(version)) fail("无效的搜索索引版本");
+      indexVersionCache = { value: version, expiresAt: now + 5 * 60 * 1000 };
+    }
   }
   const readTerm = async (term) =>
     term.namespace ? (await nozomi(termState(term, state), null, context)).ids : wordIds(term.value, version, context);
@@ -433,8 +440,16 @@ async function matchingIds(parsed, state, context) {
   }
   for (const term of parsed.negative) filter(membership(await readTerm(term)), true);
   for (const group of parsed.groups) {
-    const union = new Uint8Array(8 * 1024 * 1024);
-    for (const term of group) membership(await readTerm(term), union);
+    const lists = await Promise.all(group.map(readTerm));
+    let maxId = 0;
+    for (const ids of lists) {
+      for (let offset = 0; offset < ids.length; offset += 4) {
+        const id = uint32(ids, offset);
+        if (id > maxId) maxId = id;
+      }
+    }
+    const union = new Uint8Array((maxId >>> 3) + 1);
+    for (const ids of lists) membership(ids, union);
     filter(union);
   }
   return length === base.length ? base : base.slice(0, length);

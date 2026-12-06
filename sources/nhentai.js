@@ -240,8 +240,27 @@ function mediaUrl(value, thumb = false) {
     path = path.replace(/^https?:\/\/[it]\d+\.nhentai\.net/i, "https://t3.nhentai.net");
   return path;
 }
-async function imageRequest(url) {
-  const ua = await oho.storage.get("authUA");
+const galleryCache = new Map();
+function rememberGallery(id, data) {
+  if (!data || !Array.isArray(data.pages)) return;
+  galleryCache.delete(id);
+  galleryCache.set(id, { data, expiresAt: Date.now() + 60000 });
+  while (galleryCache.size > 4) {
+    galleryCache.delete(galleryCache.keys().next().value);
+  }
+}
+function cachedGallery(id) {
+  const entry = galleryCache.get(id);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    galleryCache.delete(id);
+    return null;
+  }
+  return entry.data;
+}
+
+async function imageRequest(url, uaOverride) {
+  const ua = uaOverride !== undefined ? uaOverride : await oho.storage.get("authUA");
   return {
     url: mediaUrl(url),
     headers: { Referer: origin + "/", "User-Agent": ua || "Mozilla/5.0" },
@@ -826,6 +845,7 @@ defineSource({
   async getComic({ comicId: id }, context) {
     id = comicId(id);
     const result = await detailData(id, context);
+    if (result.html === undefined) rememberGallery(id, result.data);
     return result.html !== undefined ? htmlDetail(id, result.html)
       : metadata(fromApi(result.data, "getComic"), result.data);
   },
@@ -838,7 +858,9 @@ defineSource({
     return { items };
   },
   async getGallery({ comicId: id }, context) {
-    const data = await galleryData(id, {}, context);
+    id = comicId(id);
+    const data = cachedGallery(id) || await galleryData(id, {}, context);
+    rememberGallery(id, data);
     return { title: fromApi(data).title, pages: galleryPages(data) };
   },
   async resolveImage({ comicId: id, pageIndex, page }) {
@@ -875,8 +897,9 @@ defineSource({
     }
     let pages;
     try {
-      const data = await galleryData(id, {}, context);
+      const data = cachedGallery(id) || await galleryData(id, {}, context);
       galleryPages(data, false);
+      rememberGallery(id, data);
       pages = data.pages;
     } catch (error) {
       if (
@@ -903,12 +926,13 @@ defineSource({
       });
     }
     const batch = pages.slice(offset, offset + 80);
+    const ua = await oho.storage.get("authUA");
     const items = [];
     for (let i = 0; i < batch.length; i++) {
       const pageIndex = batch[i].number ? Number(batch[i].number) - 1 : offset + i;
       if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) fail("invalidData", "缩略图页码缺失");
       const url = mediaUrl(batch[i].thumbnail, true);
-      if (url) items.push({ id: String(pageIndex + 1), pageIndex, image: await imageRequest(url) });
+      if (url) items.push({ id: String(pageIndex + 1), pageIndex, image: await imageRequest(url, ua) });
     }
     const next = offset + batch.length;
     // Skip no-index gaps within a batch, but never emit an empty nonterminal batch.

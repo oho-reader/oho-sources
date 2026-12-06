@@ -123,41 +123,52 @@ function wnRefreshDomains(context) {
   }
   return wnRefreshing;
 }
+const wnSyncedMirrors = new Set();
+
 async function wnFetchDomains(context) {
-  const configured = await oho.settings.get("publishPage");
-  const saved = await oho.storage.get("publishPages");
+  const [configured, saved] = await Promise.all([
+    oho.settings.get("publishPage"),
+    oho.storage.get("publishPages"),
+  ]);
   const urls = [...new Set([configured, ...(Array.isArray(saved) ? saved : [])])]
     .filter((url) => typeof url === "string" && wnOrigin(url)).slice(0, 4);
-  for (const url of urls) {
-    try {
-      const res = await oho.http.request({ url, timeoutMs: 4000 }, context);
-      if (res.status !== 200 || typeof res.body !== "string") continue;
-      const domains = [];
-      const publishers = [];
-      for (const row of await wnSelect(res.body, ".content-top > ul > li")) {
-        const mirror = /紳士漫畫最新地址/.test(row.text);
-        const publisher = /發[佈布]頁地址/.test(row.text);
-        if (!mirror && !publisher) continue;
-        for (const link of await wnSelect(row.html, "a[href]")) {
-          const href = link.attributes.href || "";
-          const origin = wnOrigin(href);
-          if (!origin) continue;
-          if (mirror) {
-            const address = origin.replace(/^http:/, "https:");
-            if (!domains.includes(address)) domains.push(address);
-          } else if (!publishers.includes(href)) {
-            publishers.push(href);
-          }
+  const responses = await Promise.all(
+    urls.map(async (url) => {
+      try {
+        const res = await oho.http.request({ url, timeoutMs: 4000 }, context);
+        if (res.status !== 200 || typeof res.body !== "string") return null;
+        return { url, res };
+      } catch (_) {
+        return null;
+      }
+    }),
+  );
+  for (const entry of responses) {
+    if (!entry) continue;
+    const { url, res } = entry;
+    const domains = [];
+    const publishers = [];
+    for (const row of await wnSelect(res.body, ".content-top > ul > li")) {
+      const mirror = /紳士漫畫最新地址/.test(row.text);
+      const publisher = /發[佈布]頁地址/.test(row.text);
+      if (!mirror && !publisher) continue;
+      for (const link of await wnSelect(row.html, "a[href]")) {
+        const href = link.attributes.href || "";
+        const origin = wnOrigin(href);
+        if (!origin) continue;
+        if (mirror) {
+          const address = origin.replace(/^http:/, "https:");
+          if (!domains.includes(address)) domains.push(address);
+        } else if (!publishers.includes(href)) {
+          publishers.push(href);
         }
       }
-      if (!domains.length) continue;
-      const finalUrl = wnOrigin(res.url) ? res.url : url;
-      await oho.storage.set("publishPages", [...new Set([...publishers, finalUrl])]);
-      await oho.storage.set("domains", domains);
-      return true;
-    } catch (_) {
-      // Try the publishing addresses announced by the last successful page.
     }
+    if (!domains.length) continue;
+    const finalUrl = wnOrigin(res.url) ? res.url : url;
+    await oho.storage.set("publishPages", [...new Set([...publishers, finalUrl])]);
+    await oho.storage.set("domains", domains);
+    return true;
   }
   return false; // Discovery failure never destroys the saved list.
 }
@@ -186,10 +197,14 @@ async function wnRequest(base, path, body, timeoutMs = 10000, userAgent, context
       if (account.base === base) {
         base = origin;
       } else if (wnOrigin(base) !== wnOrigin(origin)) {
-        // Explicit mirror reuse: re-scope the current login cookies to the selected host.
-        // Whether the server accepts them is determined by the real request, not a base guard.
-        const cookies = await oho.cookies.get(origin + "/");
-        await oho.cookies.set(base + "/", cookies.map(({ domain, ...cookie }) => cookie));
+        const syncKey = origin + "->" + base;
+        if (!wnSyncedMirrors.has(syncKey)) {
+          // Explicit mirror reuse: re-scope the current login cookies to the selected host.
+          // Whether the server accepts them is determined by the real request, not a base guard.
+          const cookies = await oho.cookies.get(origin + "/");
+          await oho.cookies.set(base + "/", cookies.map(({ domain, ...cookie }) => cookie));
+          wnSyncedMirrors.add(syncKey);
+        }
       }
     }
     userAgent = WN_DESKTOP_UA;
@@ -232,24 +247,27 @@ async function wnPages(html) {
   return total;
 }
 async function wnCards(html, base, hook = "getList", selector = WN_CARDS) {
-  const items = [];
-  for (const node of await wnSelect(html, selector)) {
-    const href = await wnAttr(node.html, "div.pic_box > a", "href");
-    const id = /-aid-(\d+)/.exec(href)?.[1];
-    const title = await wnText(node.html, "div.info > div.title > a");
-    if (!id || !title) throw wnError("invalidData", "漫画列表格式异常");
-    const cover = await wnAttr(node.html, "div.pic_box > a > img", "src");
-    const info = await wnText(node.html, "div.info > div.info_col");
-    const count = /[\d,]+\s*張圖片/.exec(info)?.[0].replace(/\s+/g, "");
-    const date = /\d{4}-\d{2}-\d{2}/.exec(info)?.[0];
-    items.push({
-      id,
-      title,
-      fields: packDisplayFields(hook, {pages: displayText(count), posted: displayText(date)}),
-      ...(cover ? { coverUrl: wnMedia(cover, base) } : {}),
-    });
-  }
-  return items;
+  const nodes = await wnSelect(html, selector);
+  return Promise.all(
+    nodes.map(async (node) => {
+      const [href, title, cover, info] = await Promise.all([
+        wnAttr(node.html, "div.pic_box > a", "href"),
+        wnText(node.html, "div.info > div.title > a"),
+        wnAttr(node.html, "div.pic_box > a > img", "src"),
+        wnText(node.html, "div.info > div.info_col"),
+      ]);
+      const id = /-aid-(\d+)/.exec(href)?.[1];
+      if (!id || !title) throw wnError("invalidData", "漫画列表格式异常");
+      const count = /[\d,]+\s*張圖片/.exec(info)?.[0].replace(/\s+/g, "");
+      const date = /\d{4}-\d{2}-\d{2}/.exec(info)?.[0];
+      return {
+        id,
+        title,
+        fields: packDisplayFields(hook, {pages: displayText(count), posted: displayText(date)}),
+        ...(cover ? { coverUrl: wnMedia(cover, base) } : {}),
+      };
+    }),
+  );
 }
 function wnAlbumPath(value, base) {
   const path = String(value || "").replace(base, "");
@@ -709,36 +727,65 @@ defineSource({
   async getComic({ comicId }, context) {
     const base = await wnBase(true, context);
     const html = await wnRequest(base, wnDetailPath(comicId), undefined, undefined, undefined, context);
-    const title = await wnText(html, "div.userwrap > h2");
+    const [title, srPub, labels, tagNodes, uploader, paragraphs, cover] = await Promise.all([
+      wnText(html, "div.userwrap > h2"),
+      wnFirst(html, "#sr_pub"),
+      wnSelect(html, "div.asTBcell.uwconn > label"),
+      wnSelect(html, "div.asTBcell.uwconn a.tagshow"),
+      wnText(html, "div.asTBcell.uwuinfo > a > p"),
+      wnSelect(html, "div.asTBcell.uwconn > p"),
+      wnAttr(html, "div.userwrap > div.asTB > div.asTBcell.uwthumb > img", "src"),
+    ]);
     if (!title) throw wnError("invalidData", "漫画详情格式异常");
-    const series = !!(await wnFirst(html, "#sr_pub"));
-    const labels = await wnSelect(html, "div.asTBcell.uwconn > label");
+    const series = !!srPub;
     const labelText = index => labels[index]?.text.split(/[：:]/).slice(1).join("：").trim();
     const category = labelText(0);
-    const content = (await wnSelect(html, "div.asTBcell.uwconn a.tagshow"))
+    const content = tagNodes
       .map(item => item.text.trim()).filter(Boolean).map(text => ({text, query: text}));
     const values = {
       [series ? "chapters" : "pages"]: displayText(labelText(1)),
       category: displayText(category, category ? {query: category} : undefined),
       content: displayItems(content),
-      uploader: displayText(await wnText(html, "div.asTBcell.uwuinfo > a > p")),
+      uploader: displayText(uploader),
     };
-    const paragraphs = await wnSelect(html, "div.asTBcell.uwconn > p");
     const description = paragraphs
       .map((node) => node.text.trim())
       .filter(Boolean)
       .join("\n")
       .replace(/^(?:簡介|简介)\s*[：:]\s*/, "")
       .trim();
-    const cover = await wnAttr(html, "div.userwrap > div.asTB > div.asTBcell.uwthumb > img", "src");
     const chapters = [];
     if (series) {
       const seen = new Set();
       const totalPages = await wnPages(html);
       if (totalPages > 1000) throw wnError("limitExceeded", "章节目录过大");
+      const pageHtmls = new Array(totalPages);
+      pageHtmls[0] = html;
+      if (totalPages > 1) {
+        let nextPage = 2;
+        const workers = [];
+        for (let w = 0; w < Math.min(4, totalPages - 1); w++) {
+          workers.push(
+            (async () => {
+              while (nextPage <= totalPages) {
+                const page = nextPage++;
+                pageHtmls[page - 1] = await wnRequest(
+                  base,
+                  wnDetailPath(comicId, page),
+                  undefined,
+                  undefined,
+                  undefined,
+                  context,
+                );
+              }
+            })(),
+          );
+        }
+        await Promise.all(workers);
+      }
       let bytes = 0;
       for (let page = 1; page <= totalPages; page++) {
-        const pageHtml = page === 1 ? html : await wnRequest(base, wnDetailPath(comicId, page), undefined, undefined, undefined, context);
+        const pageHtml = pageHtmls[page - 1];
         if (await wnPages(pageHtml) !== totalPages)
           throw wnError("invalidData", "章节目录已改变，请刷新");
         let added = 0;
@@ -788,9 +835,12 @@ defineSource({
     const { page, offset } = wnCursor(cursor, base, id, "thumbnails");
     const html = await wnRequest(base, wnDetailPath(id, page), undefined, undefined, undefined, context);
     if (await wnFirst(html, "#sr_pub")) return { items: [], nextCursor: null };
+    const nodes = await wnSelect(html, "li.gallary_item");
+    const imgs = await Promise.all(
+      nodes.map((node) => wnFirst(node.html, "div.pic_box.tb > a > img")),
+    );
     const items = [];
-    for (const node of await wnSelect(html, "li.gallary_item")) {
-      const img = await wnFirst(node.html, "div.pic_box.tb > a > img");
+    for (const img of imgs) {
       if (!img) continue;
       // Ascending list order matches the gallery, unlike arbitrary filenames
       // such as 00 (cover), nonnumeric names, or numbering that starts at 1.

@@ -90,6 +90,8 @@ const filters = [
 ];
 // Session-scoped thumbnail and image-key caches
 let cacheScope = "";
+let accountHashScope = null;
+let accountHashValue = "";
 const batches = new Map();
 const keys = new Map();
 // Validation, requests and HTML parsing
@@ -175,9 +177,11 @@ async function session() {
     clearCache();
     cacheScope = scope;
   }
-  await oho.cookies.set(base + "/", [
-    { name: "nw", value: "1", path: "/", secure: true, httpOnly: false },
-  ]);
+  if (!cookies.some((c) => c.name === "nw" && c.value === "1")) {
+    await oho.cookies.set(base + "/", [
+      { name: "nw", value: "1", path: "/", secure: true, httpOnly: false },
+    ]);
+  }
   return { base, ua: await oho.storage.get("authUA") };
 }
 // Only trusted error fields or a dedicated error document reach this classifier.
@@ -367,12 +371,17 @@ function cssImage(style) {
   return /url\(\s*["']?(https:\/\/[^\s)"']+)["']?\s*\)/i.exec(style || "")?.[1];
 }
 async function parseComic(html, id, detail = false) {
-  const title = await text(html, detail ? "#gn" : ".glink");
-  const fallback = detail
-    ? ""
-    : (await select(html, "a")).find((a) => inputId(a.attributes.href) === id)?.text?.trim();
+  const [title, image, fields, stars] = await Promise.all([
+    text(html, detail ? "#gn" : ".glink"),
+    first(html, "img"),
+    fieldsFromTags(html),
+    rating(html),
+  ]);
+  const fallback =
+    detail || title
+      ? ""
+      : (await select(html, "a")).find((a) => inputId(a.attributes.href) === id)?.text?.trim();
   if (!(title || fallback)) fail("invalidData", "画廊标题缺失");
-  const image = await first(html, "img");
   let cover = image?.attributes["data-src"] || image?.attributes.src;
   if (detail) cover = cssImage((await first(html, "#gd1 div"))?.attributes.style) || cover;
   if (cover && !cover.startsWith("data:")) https(cover);
@@ -383,7 +392,6 @@ async function parseComic(html, id, detail = false) {
     readingMode: "gallery",
 
   };
-  const fields = await fieldsFromTags(html);
   const setText = (id, value) => {
     if (value) fields[id] = {state: "value", items: [{text: value}]};
   };
@@ -392,30 +400,23 @@ async function parseComic(html, id, detail = false) {
   );
   if (cover) result.coverUrl = cover;
   if (detail) {
-    const subtitle = await text(html, "#gj");
+    const [subtitle, category, uploader, gddRows] = await Promise.all([
+      text(html, "#gj"),
+      text(html, "#gdc .cs, #gdc .cn"),
+      text(html, "#gdn a"),
+      select(html, "#gdd tr"),
+    ]);
     result.detailSubtitle = subtitle && subtitle !== result.title ? subtitle : null;
     if (result.detailSubtitle) setText("originalTitle", result.detailSubtitle);
-  }
-  if (!detail) {
-    const posted =
-      (await text(html, '[id^="posted_"]')) || (await text(html, '[id^="postedpop_"]'));
-    const length = (await select(html, "div"))
-      .map((node) => /^([\d,]+)\s+pages?$/i.exec(node.text.trim()))
-      .find((match) => match && Number.isSafeInteger(Number(match[1].replace(/,/g, ""))));
-    const pages = length ? Number(length[1].replace(/,/g, "")) + "P" : null;
-    setText("posted", posted);
-    setText("pages", pages);
-  }
-  const stars = await rating(html);
-  if (stars) fields.rating = {state: "value", items: [stars]};
-  if (detail) {
-    const category = await text(html, "#gdc .cs, #gdc .cn");
+    if (stars) fields.rating = {state: "value", items: [stars]};
     setText("category", category);
-    setText("uploader", await text(html, "#gdn a"));
+    setText("uploader", uploader);
     const ids = {posted: "posted", length: "pages", favorited: "favorites"};
-    for (const row of await select(html, "#gdd tr")) {
-      const label = (await text(row.html, ".gdt1")).replace(/:$/, "").toLowerCase();
-      const value = await text(row.html, ".gdt2");
+    const rowPairs = await Promise.all(
+      gddRows.map((row) => Promise.all([text(row.html, ".gdt1"), text(row.html, ".gdt2")])),
+    );
+    for (const [rawLabel, value] of rowPairs) {
+      const label = rawLabel.replace(/:$/, "").toLowerCase();
       if (!value) continue;
       const id = ids[label];
       if (id === "pages") {
@@ -426,6 +427,20 @@ async function parseComic(html, id, detail = false) {
         fields.language = {state: "value", items: [tag("language", value)]};
     }
     result.description = null;
+  } else {
+    const [postedPrimary, postedPop, divs] = await Promise.all([
+      text(html, '[id^="posted_"]'),
+      text(html, '[id^="postedpop_"]'),
+      select(html, "div"),
+    ]);
+    const posted = postedPrimary || postedPop;
+    const length = divs
+      .map((node) => /^([\d,]+)\s+pages?$/i.exec(node.text.trim()))
+      .find((match) => match && Number.isSafeInteger(Number(match[1].replace(/,/g, ""))));
+    const pages = length ? Number(length[1].replace(/,/g, "")) + "P" : null;
+    setText("posted", posted);
+    setText("pages", pages);
+    if (stars) fields.rating = {state: "value", items: [stars]};
   }
   result.fields = packDisplayFields(detail ? "getComic" : "getList", fields);
   return result;
@@ -572,10 +587,14 @@ async function listing({
   if (singlePage && (cursor != null || seek != null))
     fail("invalidData", "固定单页列表不支持分页或定位");
   // Account changes invalidate anchors without embedding credentials in tokens.
-  const account = await oho.crypto.decode(
-    await oho.crypto.md5(await oho.crypto.encode(cacheScope)),
-    "hex",
-  );
+  if (accountHashScope !== cacheScope) {
+    accountHashValue = await oho.crypto.decode(
+      await oho.crypto.md5(await oho.crypto.encode(cacheScope)),
+      "hex",
+    );
+    accountHashScope = cacheScope;
+  }
+  const account = accountHashValue;
   context = JSON.stringify([context, account]);
   const extras = rank ? ["p"] : ["next", "prev", "seek", "jump"];
   if (seek && (cursor != null || rank)) fail("invalidData", "定位与分页请求冲突");
@@ -583,17 +602,26 @@ async function listing({
     ? seekUrl(seek, context, base, path, params, extras)
     : cursorUrl(cursor, context, base, path, params, extras);
   const html = await request(url, {}, diagnostic);
-  const items = [];
+  const rows = await select(html, "table.itg > tbody > tr, div.gl1t");
+  const rowLinks = await Promise.all(rows.map((row) => select(row.html, "a")));
   const seen = new Set();
-  for (const row of await select(html, "table.itg > tbody > tr, div.gl1t")) {
-    const a = (await select(row.html, "a")).find((n) => inputId(n.attributes.href));
+  const candidates = [];
+  for (let i = 0; i < rows.length; i++) {
+    const a = rowLinks[i].find((n) => inputId(n.attributes.href));
     if (!a) continue;
     const id = inputId(a.attributes.href);
     if (seen.has(id)) continue;
     seen.add(id);
-    const comic = await parseComic(row.html, id);
-    if (!rank || (await matchesRanking(row.html, comic, rankFilters))) items.push(comic);
+    candidates.push({ row: rows[i], id });
   }
+  const parsedItems = await Promise.all(
+    candidates.map(async ({ row, id }) => {
+      const comic = await parseComic(row.html, id);
+      if (rank && !(await matchesRanking(row.html, comic, rankFilters))) return null;
+      return comic;
+    }),
+  );
+  const items = parsedItems.filter(Boolean);
   if (singlePage) return { items, singlePage: true, nextCursor: null };
   let next = (await first(html, "#dnext"))?.attributes.href;
   let prev = (await first(html, "#dprev"))?.attributes.href;

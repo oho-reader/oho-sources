@@ -186,9 +186,14 @@ async function picaBase() {
   return (await oho.settings.get("base_url")) || PICA_API;
 }
 async function picaConfig(context) {
-  const base = await picaBase();
-  const quality = (await oho.settings.get("imageQuality")) || "original";
-  const channel = (await oho.settings.get("appChannel")) || "3";
+  const [rawBase, rawQuality, rawChannel] = await Promise.all([
+    oho.settings.get("base_url"),
+    oho.settings.get("imageQuality"),
+    oho.settings.get("appChannel"),
+  ]);
+  const base = rawBase || PICA_API;
+  const quality = rawQuality || "original";
+  const channel = rawChannel || "3";
   if (!["original", "medium", "low"].includes(quality) || !["1", "2", "3"].includes(channel))
     throw picaError("invalidData", "无效的哔咔设置");
   return {
@@ -218,6 +223,7 @@ async function picaSession(config) {
     throw picaError("loginRequired", "请先登录哔咔");
   return session;
 }
+let picaSignKeyBytes = null;
 async function picaHeaders(config, path, method, token) {
   // Nonces identify requests, not encryption keys. Match the UUID-v4 wire shape.
   const nonce = "xxxxxxxxxxxx4xxxyxxxxxxxxxxxxxxx".replace(/[xy]/g, (c) => {
@@ -225,8 +231,11 @@ async function picaHeaders(config, path, method, token) {
     return (c === "y" ? (n & 3) | 8 : n).toString(16);
   });
   const time = String(Math.floor(Date.now() / 1000));
-  const bytes = await oho.crypto.encode((path + time + nonce + method + PICA_KEY).toLowerCase());
-  const key = await oho.crypto.encode(PICA_SIGN_KEY);
+  const [bytes, key] = await Promise.all([
+    oho.crypto.encode((path + time + nonce + method + PICA_KEY).toLowerCase()),
+    picaSignKeyBytes || oho.crypto.encode(PICA_SIGN_KEY),
+  ]);
+  if (!picaSignKeyBytes) picaSignKeyBytes = key;
   const signature = await oho.crypto.decode(await oho.crypto.hmacSha256({ bytes, key }), "hex");
   return {
     "api-key": PICA_KEY,
@@ -377,26 +386,43 @@ function picaSort(filters = {}) {
   return value;
 }
 async function picaAllPages(config, path, key, project) {
-  const docs = [];
-  let pages = 1,
-    title = null,
-    bytes = 0;
-  for (let page = 1; page <= pages; page++) {
-    // Project one response at a time. Do not retain raw API docs or several
-    // large parsed responses alongside the accumulated reading descriptors.
-    const response = await picaRead(config, path + page);
-    const next = picaPaged(response[key]);
-    if (next.pages > 1000 || docs.length + next.docs.length > 10000)
-      throw picaError("limitExceeded", "哔咔目录或章节过大");
-    if (page === 1) {
-      pages = next.pages;
-      title = picaText(response.ep && response.ep.title);
-    } else if (next.pages !== pages) {
-      throw picaError("invalidData", "哔咔分页数据已改变，请刷新");
+  const first = await picaRead(config, path + 1);
+  const firstPage = picaPaged(first[key]);
+  const pages = firstPage.pages;
+  const title = picaText(first.ep && first.ep.title);
+  if (pages > 1000 || firstPage.docs.length > 10000)
+    throw picaError("limitExceeded", "哔咔目录或章节过大");
+  const pageResults = new Array(pages);
+  pageResults[0] = firstPage.docs;
+  if (pages > 1) {
+    let nextPage = 2;
+    const concurrency = Math.min(4, pages - 1);
+    const workers = [];
+    for (let w = 0; w < concurrency; w++) {
+      workers.push(
+        (async () => {
+          while (nextPage <= pages) {
+            const page = nextPage++;
+            const response = await picaRead(config, path + page);
+            const next = picaPaged(response[key]);
+            if (next.pages !== pages) {
+              throw picaError("invalidData", "哔咔分页数据已改变，请刷新");
+            }
+            pageResults[page - 1] = next.docs;
+          }
+        })(),
+      );
     }
-    for (const raw of next.docs) {
+    await Promise.all(workers);
+  }
+  const docs = [];
+  let bytes = 0;
+  for (let i = 0; i < pageResults.length; i++) {
+    const pageDocs = pageResults[i] || [];
+    if (docs.length + pageDocs.length > 10000)
+      throw picaError("limitExceeded", "哔咔目录或章节过大");
+    for (const raw of pageDocs) {
       const item = project(raw);
-      // Conservative UTF-16/JSON estimate plus per-descriptor object overhead.
       bytes += 128 + JSON.stringify(item).length * 2;
       if (bytes > 4 * 1024 * 1024) throw picaError("limitExceeded", "哔咔目录或章节过大");
       docs.push(item);

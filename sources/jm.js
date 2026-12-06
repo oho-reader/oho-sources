@@ -144,14 +144,83 @@ function jmHeaders(image = false) {
     ...(image ? {} : { Origin: "https://localhost" }),
   };
 }
+function jmMd5Pure(text) {
+  const bytes = [];
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes.push(code);
+    else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(++i);
+      const cp = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+      bytes.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    } else {
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    }
+  }
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (let i = 0; i < 8; i++) bytes.push(i < 4 ? (bitLen >>> (i * 8)) & 0xff : (Math.floor(bitLen / 0x100000000) >>> ((i - 4) * 8)) & 0xff);
+  const s = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+  const k = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+  ];
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const m = new Uint32Array(16);
+  for (let offset = 0; offset < bytes.length; offset += 64) {
+    for (let j = 0; j < 16; j++) {
+      const idx = offset + j * 4;
+      m[j] = bytes[idx] | (bytes[idx + 1] << 8) | (bytes[idx + 2] << 16) | (bytes[idx + 3] << 24);
+    }
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) & 15; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) & 15; }
+      else { F = C ^ (B | ~D); g = (7 * i) & 15; }
+      const sum = (A + F + k[i] + m[g]) | 0;
+      A = D; D = C; C = B;
+      B = (B + ((sum << s[i]) | (sum >>> (32 - s[i])))) | 0;
+    }
+    a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+  }
+  const hex = (n) => {
+    let out = "";
+    for (let i = 0; i < 4; i++) out += ((n >>> (i * 8)) & 0xff).toString(16).padStart(2, "0");
+    return out;
+  };
+  return hex(a0) + hex(b0) + hex(c0) + hex(d0);
+}
 async function jmMd5(text) {
-  return oho.crypto.decode(await oho.crypto.md5(await oho.crypto.encode(text)), "hex");
+  return jmMd5Pure(text);
 }
 async function jmDecrypt(input, secret) {
   if (typeof input !== "string") throw jmError("invalidData", "JM 返回了无效密文");
-  const key = await oho.crypto.encode(await jmMd5(secret));
+  const [key, cipherBytes] = await Promise.all([
+    oho.crypto.encode(jmMd5Pure(secret)),
+    oho.crypto.encode(input, "base64"),
+  ]);
   const bytes = await oho.crypto.aesEcbDecrypt({
-    bytes: await oho.crypto.encode(input, "base64"),
+    bytes: cipherBytes,
     key,
     padding: "pkcs7",
   });
@@ -164,6 +233,38 @@ async function jmDecrypt(input, secret) {
   } catch (_) {
     throw jmError("invalidData", "JM 解密结果无效");
   }
+}
+function jmImageDimensions(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 24) return null;
+  // PNG
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+    const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  // JPEG
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) break;
+      while (i < bytes.length && bytes[i] === 0xff) i++;
+      if (i >= bytes.length) break;
+      const marker = bytes[i++];
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (i + 1 >= bytes.length) break;
+      const len = (bytes[i] << 8) | bytes[i + 1];
+      if (len < 2 || i + len > bytes.length) break;
+      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
+          (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+        const height = (bytes[i + 3] << 8) | bytes[i + 4];
+        const width = (bytes[i + 5] << 8) | bytes[i + 6];
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      i += len;
+    }
+  }
+  return null;
 }
 // Domain discovery and authenticated transport
 async function jmRefreshDomains(diagnostic) {
@@ -1016,7 +1117,7 @@ defineSource({
     const strips = context && context.strips;
     if (!Number.isInteger(strips) || strips < 2 || strips > 20)
       throw jmError("invalidData", "无效的图片重排参数");
-    const { width, height } = await oho.image.info(bytes);
+    const { width, height } = jmImageDimensions(bytes) || (await oho.image.info(bytes));
     if (height < strips) throw jmError("invalidData", "图片高度不足以重排");
     const block = Math.floor(height / strips);
     const remainder = height % strips;

@@ -378,7 +378,7 @@
  * @property {number} apiVersion
  * @property {new (code: string, message: string) => Error & {code: string}} Error
  * @property {{request: (options: HttpRequest, context?: SourceContext) => Promise<HttpResponse>}} http At most 8 concurrent requests per source.
- * @property {{select: (html: string, selector: string) => Promise<HtmlNode[]>}} html HTML <=8 MiB, <=10000 matches.
+ * @property {{select: (html: string, selector: string, options?: {includeHtml?: boolean, limit?: number}) => Promise<HtmlNode[]>, query?: (html: string, queries: Array<string | {selector: string, includeHtml?: boolean, limit?: number}>, options?: {includeHtml?: boolean, limit?: number}) => Promise<HtmlNode[][]>}} html HTML <=8 MiB, <=10000 matches.
  * @property {{get: (key: string) => Promise<Json>}} settings Read-only saved values/defaults; never login form inputs.
  * @property {SourceStorage} storage Private JSON state.
  * @property {SourceStorage} secrets Secure source-isolated credentials.

@@ -172,9 +172,14 @@ function toComic(item, config, hook = "getList") {
   requireComic(item.arcid);
   const authors = [], teams = [], content = [];
   const rawTags = typeof item.tags === "string" ? item.tags.split(",") : [];
+  let dateTag = null;
   for (const value of rawTags) {
     const raw = value.trim();
     if (!raw) continue;
+    if (!dateTag && /^date_added:\d+$/.test(raw)) {
+      dateTag = raw;
+      continue;
+    }
     const colon = raw.indexOf(":");
     const namespace = colon > 0 ? raw.slice(0, colon).trim().toLowerCase() : "";
     const text = colon > 0 ? raw.slice(colon + 1).trim() : raw;
@@ -185,7 +190,6 @@ function toComic(item, config, hook = "getList") {
     destination.push({text, query: '"' + raw + '"'});
   }
   const extension = isTank(item.arcid) ? "tank" : item.extension;
-  const dateTag = rawTags.map(value => value.trim()).find(value => /^date_added:\d+$/.test(value));
   const added = dateTag ? new Date(Number(dateTag.slice(11)) * 1000) : null;
   const description = typeof item.summary === "string" ? item.summary.trim() : "";
   return {
@@ -229,6 +233,24 @@ async function loadCategories(config) {
   return items;
 }
 
+const pageSizeCache = { base: null, value: 0, expiresAt: 0 };
+
+async function serverPageSize(config) {
+  const now = Date.now();
+  if (pageSizeCache.base === config.base && now < pageSizeCache.expiresAt) {
+    return pageSizeCache.value;
+  }
+  const info = await request(config, "info");
+  const pageSize = info.archives_per_page;
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1) {
+    fail("invalidData", "LANraragi 未返回有效的每页数量。");
+  }
+  pageSizeCache.base = config.base;
+  pageSizeCache.value = pageSize;
+  pageSizeCache.expiresAt = now + 5 * 60 * 1000;
+  return pageSize;
+}
+
 async function list(query, page, filters, categoryOverride, websiteDefault = false, hook = "getList", context) {
   if (!Number.isSafeInteger(page) || page < 1) fail("invalidData", "页码必须为正整数。");
   const config = await connection(context);
@@ -249,11 +271,7 @@ async function list(query, page, filters, categoryOverride, websiteDefault = fal
   };
   const category = categoryOverride;
   if (category && category !== "all") params.category = category;
-  const info = await request(config, "info");
-  const pageSize = info.archives_per_page;
-  if (!Number.isSafeInteger(pageSize) || pageSize < 1) {
-    fail("invalidData", "LANraragi 未返回有效的每页数量。");
-  }
+  const pageSize = await serverPageSize(config);
   const start = (page - 1) * pageSize;
   if (!Number.isSafeInteger(start)) fail("invalidData", "页码过大。");
   const body = await request(config, "search", { ...params, start });
@@ -670,18 +688,20 @@ defineSource({
   async getChapter({ comicId, chapterId }, context) {
     const { archiveId, sectionId } = chapterLocation(comicId, chapterId);
     const config = await connection(context);
-    if (isTank(comicId)) {
-      const tank = await tankMetadata(config, comicId);
-      if (!tank.archives.includes(archiveId))
-        fail("notFound", "该文件已不属于此 Tankoubon，请刷新目录。");
+    const [tank, archiveMeta, body] = await Promise.all([
+      isTank(comicId) ? tankMetadata(config, comicId) : null,
+      archiveMetadata(config, archiveId),
+      request(config, archivePath(archiveId, "files"), { force: false }),
+    ]);
+    if (tank && !tank.archives.includes(archiveId)) {
+      fail("notFound", "该文件已不属于此 Tankoubon，请刷新目录。");
     }
-    const sections = archiveSections(await archiveMetadata(config, archiveId));
+    const sections = archiveSections(archiveMeta);
     const index = sections.findIndex((section) => section.id === sectionId);
     if (index < 0) fail("notFound", "章节划分已变化，请刷新目录。");
     const start = sections[index].start;
     const end = index + 1 < sections.length ? sections[index + 1].start - 1 : null;
     const title = sections[index].title;
-    const body = await request(config, archivePath(archiveId, "files"), { force: false });
     if (!Array.isArray(body.pages) || body.pages.length === 0)
       fail("invalidData", "漫画没有可阅读的页面，请检查服务端解压状态后重试。");
     if (start > body.pages.length || (end !== null && end > body.pages.length)) {
