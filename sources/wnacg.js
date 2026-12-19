@@ -11,7 +11,7 @@
 // Site configuration
 /** @type {Setting[]} */
 const WN_SETTINGS = [
-  { key: "publishPage", type: "textfield", label: "发布页地址", default: "https://wnacg01.link/", address: { allowPath: true } },
+  { key: "publishPage", type: "textfield", label: "发布页地址", default: "https://wnacglink.com/", address: { allowPath: true } },
   { key: "refreshDomains", type: "button", label: "刷新域名列表", actionLabel: "刷新" },
   { key: "refreshDomainsOnStart", type: "switch", label: "启动时刷新域名列表", default: true },
   {
@@ -125,13 +125,125 @@ function wnRefreshDomains(context) {
 }
 const wnSyncedMirrors = new Set();
 
+function wnPublishUrl(url) {
+  const value = String(url || "").trim();
+  const origin = wnOrigin(value);
+  if (!origin) return null;
+  return value === origin ? origin + "/" : value;
+}
+function wnResolveSibling(baseUrl, file) {
+  const clean = String(baseUrl || "").split(/[?#]/, 1)[0];
+  const origin = wnOrigin(clean);
+  if (!origin) return null;
+  const path = clean.slice(origin.length);
+  const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "/";
+  return origin + dir + file;
+}
+function wnExtractJsonObject(source, startIndex) {
+  const open = source.indexOf("{", startIndex);
+  if (open < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = open; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        try {
+          const parsed = JSON.parse(source.slice(open, i + 1));
+          return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+        } catch (_) {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+function wnParsePublishConfig(config) {
+  if (!config || typeof config !== "object") return { domains: [], publishers: [] };
+  const domains = [];
+  if (Array.isArray(config.sites)) {
+    for (const site of config.sites) {
+      const origin = wnOrigin(site && typeof site === "object" ? site.url : site);
+      if (!origin) continue;
+      const address = origin.replace(/^http:/, "https:");
+      if (!domains.includes(address)) domains.push(address);
+    }
+  }
+  const publishers = [];
+  for (const candidate of [config.releasePageUrl, config.releaseBackupUrl]) {
+    const publishUrl = wnPublishUrl(candidate);
+    if (publishUrl && !publishers.includes(publishUrl)) publishers.push(publishUrl);
+  }
+  return { domains, publishers };
+}
+async function wnParsePublishBody(body, finalUrl, context) {
+  const trimmed = body.trim();
+  let config = null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) config = parsed;
+    } catch (_) {}
+  } else {
+    const match = /\bwindow\.__INITIAL_CONFIG__\s*=\s*(?=\{)/.exec(body);
+    if (match) config = wnExtractJsonObject(body, match.index + match[0].length);
+  }
+  if (!config && /['"]\.\/config\.json\b/.test(body)) {
+    const configUrl = wnResolveSibling(finalUrl, "config.json");
+    if (configUrl) {
+      try {
+        const res = await oho.http.request({ url: configUrl, timeoutMs: 4000 }, context);
+        if (res.status === 200 && typeof res.body === "string") {
+          const parsed = JSON.parse(res.body);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) config = parsed;
+        }
+      } catch (_) {}
+    }
+  }
+  if (config) {
+    const result = wnParsePublishConfig(config);
+    if (result.domains.length) return result;
+  }
+  // Fallback for legacy publish page markup (.content-top > ul > li).
+  const domains = [];
+  const publishers = [];
+  for (const row of await wnSelect(body, ".content-top > ul > li")) {
+    const mirror = /紳士漫畫最新地址/.test(row.text);
+    const publisher = /發[佈布]頁地址/.test(row.text);
+    if (!mirror && !publisher) continue;
+    for (const link of await wnSelect(row.html, "a[href]")) {
+      const href = link.attributes.href || "";
+      const origin = wnOrigin(href);
+      if (!origin) continue;
+      if (mirror) {
+        const address = origin.replace(/^http:/, "https:");
+        if (!domains.includes(address)) domains.push(address);
+      } else {
+        const publishUrl = wnPublishUrl(href);
+        if (publishUrl && !publishers.includes(publishUrl)) publishers.push(publishUrl);
+      }
+    }
+  }
+  return { domains, publishers };
+}
 async function wnFetchDomains(context) {
   const [configured, saved] = await Promise.all([
     oho.settings.get("publishPage"),
     oho.storage.get("publishPages"),
   ]);
-  const urls = [...new Set([configured, ...(Array.isArray(saved) ? saved : [])])]
-    .filter((url) => typeof url === "string" && wnOrigin(url)).slice(0, 4);
+  const urls = [...new Set([configured, ...(Array.isArray(saved) ? saved : [])].map(wnPublishUrl))]
+    .filter(Boolean).slice(0, 4);
   const responses = await Promise.all(
     urls.map(async (url) => {
       try {
@@ -146,26 +258,9 @@ async function wnFetchDomains(context) {
   for (const entry of responses) {
     if (!entry) continue;
     const { url, res } = entry;
-    const domains = [];
-    const publishers = [];
-    for (const row of await wnSelect(res.body, ".content-top > ul > li")) {
-      const mirror = /紳士漫畫最新地址/.test(row.text);
-      const publisher = /發[佈布]頁地址/.test(row.text);
-      if (!mirror && !publisher) continue;
-      for (const link of await wnSelect(row.html, "a[href]")) {
-        const href = link.attributes.href || "";
-        const origin = wnOrigin(href);
-        if (!origin) continue;
-        if (mirror) {
-          const address = origin.replace(/^http:/, "https:");
-          if (!domains.includes(address)) domains.push(address);
-        } else if (!publishers.includes(href)) {
-          publishers.push(href);
-        }
-      }
-    }
+    const finalUrl = wnPublishUrl(res.url) || url;
+    const { domains, publishers } = await wnParsePublishBody(res.body, finalUrl, context);
     if (!domains.length) continue;
-    const finalUrl = wnOrigin(res.url) ? res.url : url;
     await oho.storage.set("publishPages", [...new Set([...publishers, finalUrl])]);
     await oho.storage.set("domains", domains);
     return true;
