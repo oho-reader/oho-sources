@@ -83,6 +83,7 @@ function wnPage(value) {
   return value;
 }
 async function wnSelect(html, selector) {
+  if (typeof html !== "string" || !html.trim()) return [];
   return oho.html.select(html, selector);
 }
 async function wnFirst(html, selector) {

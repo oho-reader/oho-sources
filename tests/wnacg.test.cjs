@@ -386,3 +386,52 @@ test("WNACG rejects excessive image lists and permits retry after failure", asyn
   );
   assert.equal(requests.length, 2);
 });
+
+test("WNACG skips empty HTML fragments without calling host html.select", async () => {
+  const selectCalls = [];
+  const source = loadSource(false, null, {
+    html: {
+      async select(html, selector) {
+        selectCalls.push({ html, selector });
+        if (typeof html !== "string" || !html.trim()) {
+          throw new Error("invalidData: html must be a non-empty string");
+        }
+        if (selector === "#sr_pub") return [];
+        if (selector === "li.gallary_item") {
+          return [{ html: "" }, { html: "   " }, { html: "thumb:ok" }];
+        }
+        if (selector === "div.pic_box.tb > a > img") {
+          return [{ attributes: { src: "//images.example/1.jpg" } }];
+        }
+        return [];
+      },
+    },
+  });
+  const result = await source.getThumbnails({ comicId: "46735" });
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].pageIndex, 0);
+  assert.equal(result.items[0].image.url, "https://images.example/1.jpg");
+  assert.ok(selectCalls.every((call) => call.html.trim().length > 0));
+});
+
+test("WNACG reports malformed detail instead of host html error on empty response", async () => {
+  const source = loadSource(false, null, {
+    http: {
+      async request() {
+        return { status: 200, body: "" };
+      },
+    },
+    html: {
+      async select(html) {
+        if (typeof html !== "string" || !html.trim()) {
+          throw new Error("invalidData: html must be a non-empty string");
+        }
+        return [];
+      },
+    },
+  });
+  await assert.rejects(source.getComic({ comicId: "46735" }), {
+    code: "invalidData",
+    message: "漫画详情格式异常",
+  });
+});
