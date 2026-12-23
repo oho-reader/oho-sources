@@ -51,6 +51,7 @@ const WN_GROUPS = [
 const WN_CARDS = "div.grid div.gallary_wrap > ul.cc > li";
 // Source HTML parsers target the desktop layout, independently of the login WebView.
 const WN_DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const WN_MOBILE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 // Domain discovery and short-lived reading cache
 let wnBoot = null;
 let wnRefreshing = null;
@@ -285,8 +286,8 @@ async function wnBase(start = true, context) {
     throw wnError("invalidData", "所选域名不可用，请先刷新域名列表");
   return selected;
 }
-async function wnRequest(base, path, body, timeoutMs = 10000, userAgent, context) {
-  if (userAgent === undefined) {
+async function wnRequest(base, path, body, timeoutMs = 10000, userAgent, context, syncAccount = userAgent === undefined) {
+  if (syncAccount) {
     const account = await oho.storage.get("account");
     if (account) {
       const origin = account.origin || account.base;
@@ -303,8 +304,8 @@ async function wnRequest(base, path, body, timeoutMs = 10000, userAgent, context
         }
       }
     }
-    userAgent = WN_DESKTOP_UA;
   }
+  if (userAgent === undefined) userAgent = WN_DESKTOP_UA;
   const headers = userAgent ? { "User-Agent": userAgent } : {};
   if (body !== undefined) headers["Content-Type"] = "application/x-www-form-urlencoded";
   const res = await oho.http.request({
@@ -397,6 +398,12 @@ function wnNext(base, id, page, offset, kind) {
 function wnDetailPath(id, page = 1) {
   return `/photos-index-page-${page}-aid-${wnId(id)}.html?order=asc&mode=list`;
 }
+async function wnDetailHtml(base, id, page = 1, context) {
+  const path = wnDetailPath(id, page);
+  const desktop = await wnRequest(base, path, undefined, undefined, undefined, context);
+  if (desktop.trim()) return desktop;
+  return wnRequest(base, path, undefined, undefined, WN_MOBILE_UA, context, true);
+}
 // Decode only string literals. Never eval script returned by a remote website.
 function wnString(literal) {
   const quote = literal[0];
@@ -463,8 +470,8 @@ async function wnImages(base, id, context) {
   return entry.promise;
 }
 async function wnReading(base, id, context) {
-  const [pages, html] = await Promise.all([wnImages(base, id, context), wnRequest(base, wnDetailPath(id), undefined, undefined, undefined, context)]);
-  const title = await wnText(html, "div.userwrap > h2");
+  const [pages, html] = await Promise.all([wnImages(base, id, context), wnDetailHtml(base, id, 1, context)]);
+  const title = (await wnText(html, "div.userwrap > h2")) || (await wnText(html, "#comicName"));
   if (!title) throw wnError("invalidData", "漫画标题缺失");
   return { title, pages };
 }
@@ -822,9 +829,136 @@ defineSource({
   },
   async getComic({ comicId }, context) {
     const base = await wnBase(true, context);
-    const html = await wnRequest(base, wnDetailPath(comicId), undefined, undefined, undefined, context);
-    const [title, srPub, labels, tagNodes, uploader, paragraphs, cover] = await Promise.all([
-      wnText(html, "div.userwrap > h2"),
+    const id = wnId(comicId);
+    const html = await wnDetailHtml(base, id, 1, context);
+    const desktopTitle = await wnText(html, "div.userwrap > h2");
+    if (!desktopTitle) {
+      const mobileTitle = await wnText(html, "#comicName");
+      if (!mobileTitle) throw wnError("invalidData", "漫画详情格式异常");
+      const [chList, chMore, chNodes, category, countText, tagNodes, uploader, descText, cover] =
+        await Promise.all([
+          wnFirst(html, "#dv-ch-list"),
+          wnFirst(html, "#dv-ch-more"),
+          wnSelect(html, "#dv-ch-list > li[data-chid]"),
+          wnText(html, 'div.Introduct_Sub a[href*="albums-index-cate-"]'),
+          wnText(html, "div.Introduct_Sub span.date"),
+          wnSelect(html, "#mo-tags-wrap a.dv-tag"),
+          wnText(html, "div.Introduct_Sub a.introName"),
+          wnText(html, "div.dv-desc-text"),
+          wnAttr(html, "#Cover > img", "src"),
+        ]);
+      const series = !!chList;
+      const count = countText.split(/[·・]/)[0].trim();
+      const content = tagNodes
+        .map((item) => item.text.trim())
+        .filter(Boolean)
+        .map((text) => ({ text, query: text }));
+      const values = {
+        [series ? "chapters" : "pages"]: displayText(count),
+        category: displayText(category, category ? { query: category } : undefined),
+        content: displayItems(content),
+        uploader: displayText(uploader),
+      };
+      const cleanedDesc = descText
+        .replace(/^(?:簡介|简介)\s*[：:]\s*/, "")
+        .trim();
+      const description = /^(?:暫無簡介|暂无简介)$/.test(cleanedDesc) ? "" : cleanedDesc;
+      const chapters = [];
+      if (series) {
+        const seen = new Set();
+        let bytes = 0;
+        const pushChapter = (rawId, rawTitle) => {
+          const chId = wnId(rawId);
+          if (seen.has(chId)) return false;
+          seen.add(chId);
+          const chapter = {
+            id: chId,
+            title: String(rawTitle || "").trim() || chId,
+            order: chapters.length + 1,
+          };
+          bytes += 128 + JSON.stringify(chapter).length * 2;
+          if (chapters.length >= 10000 || bytes > 4 * 1024 * 1024)
+            throw wnError("limitExceeded", "章节目录过大");
+          chapters.push(chapter);
+          return true;
+        };
+        const firstTitles = await Promise.all(
+          chNodes.map((node) => wnAttr(node.html, "a", "title")),
+        );
+        for (let i = 0; i < chNodes.length; i++) {
+          pushChapter(
+            chNodes[i].attributes["data-chid"],
+            firstTitles[i] || chNodes[i].text.trim(),
+          );
+        }
+        const total = Number(chMore?.attributes["data-total"]) || chapters.length;
+        const limit = Math.max(1, Number(chMore?.attributes["data-limit"]) || 12);
+        const totalPages = Math.max(1, Math.ceil(total / limit));
+        if (totalPages > 1000) throw wnError("limitExceeded", "章节目录过大");
+        if (totalPages > 1) {
+          const pageLists = new Array(totalPages - 1);
+          let nextPage = 2;
+          const workers = [];
+          for (let w = 0; w < Math.min(4, totalPages - 1); w++) {
+            workers.push(
+              (async () => {
+                while (nextPage <= totalPages) {
+                  const page = nextPage++;
+                  const text = await wnRequest(
+                    base,
+                    `/?ctl=photos&act=chapters&sid=${id}&page=${page}&order=asc`,
+                    undefined,
+                    undefined,
+                    WN_MOBILE_UA,
+                    context,
+                    true,
+                  );
+                  let data;
+                  try {
+                    data = JSON.parse(text);
+                  } catch (_) {
+                    throw wnError("invalidData", "章节目录格式异常");
+                  }
+                  if (!data || data.code !== 0 || !Array.isArray(data.list))
+                    throw wnError("invalidData", "章节目录格式异常");
+                  pageLists[page - 2] = data.list;
+                }
+              })(),
+            );
+          }
+          await Promise.all(workers);
+          for (let i = 0; i < pageLists.length; i++) {
+            let added = 0;
+            for (const item of pageLists[i]) {
+              const name = String(item?.name || "").trim();
+              const idx = item?.idx;
+              const title = name
+                ? idx != null
+                  ? `第${idx}話《${name}》`
+                  : name
+                : idx != null
+                  ? `第 ${idx} 話`
+                  : "";
+              if (pushChapter(item?.id, title)) added++;
+            }
+            if (!added && i < pageLists.length - 1)
+              throw wnError("invalidData", "章节目录为空或重复");
+          }
+        }
+        if (!chapters.length) throw wnError("invalidData", "章节目录为空或重复");
+      }
+      return {
+        id,
+        title: mobileTitle,
+        readingMode: series ? "chapters" : "gallery",
+        ...(series ? { chapters } : {}),
+        fields: packDisplayFields("getComic", values),
+        description: description || null,
+        ...(cover ? { coverUrl: wnMedia(cover, base) } : {}),
+      };
+    }
+    const title = desktopTitle;
+    const [srPub, labels, tagNodes, uploader, paragraphs, cover] = await Promise.all([
       wnFirst(html, "#sr_pub"),
       wnSelect(html, "div.asTBcell.uwconn > label"),
       wnSelect(html, "div.asTBcell.uwconn a.tagshow"),
@@ -832,7 +966,6 @@ defineSource({
       wnSelect(html, "div.asTBcell.uwconn > p"),
       wnAttr(html, "div.userwrap > div.asTB > div.asTBcell.uwthumb > img", "src"),
     ]);
-    if (!title) throw wnError("invalidData", "漫画详情格式异常");
     const series = !!srPub;
     const labelText = index => labels[index]?.text.split(/[：:]/).slice(1).join("：").trim();
     const category = labelText(0);

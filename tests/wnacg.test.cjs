@@ -435,3 +435,108 @@ test("WNACG reports malformed detail instead of host html error on empty respons
     message: "漫画详情格式异常",
   });
 });
+
+test("WNACG falls back to mobile detail template when desktop detail returns empty body", async () => {
+  const seenUAs = [];
+  const source = loadSource(false, null, {
+    http: {
+      async request({ url, headers }) {
+        seenUAs.push(headers["User-Agent"] || "");
+        if (url.includes("photos-gallery-aid-")) {
+          return { status: 200, body: 'var imglist = [{url:"//img.example/1.jpg"}];' };
+        }
+        if (/Windows NT/.test(headers["User-Agent"] || "")) {
+          return { status: 200, body: "" };
+        }
+        return { status: 200, body: "mobile-gallery" };
+      },
+    },
+    html: {
+      async select(html, selector) {
+        if (html !== "mobile-gallery") return [];
+        const nodes = {
+          "#comicName": [{ text: "Mobile Comic" }],
+          'div.Introduct_Sub a[href*="albums-index-cate-"]': [{ text: "單行本／日語" }],
+          "div.Introduct_Sub span.date": [{ text: "164P · 收藏 35" }],
+          "#mo-tags-wrap a.dv-tag": [{ text: "標籤A" }],
+          "div.Introduct_Sub a.introName": [{ text: "uploader1" }],
+          "div.dv-desc-text": [{ text: "暫無簡介" }],
+          "#Cover > img": [{ attributes: { src: "////t4.example/cover.webp" } }],
+        };
+        return nodes[selector] || [];
+      },
+    },
+  });
+  const detail = await source.getComic({ comicId: "417004" });
+  assert.equal(detail.title, "Mobile Comic");
+  assert.equal(detail.readingMode, "gallery");
+  assert.equal(detail.coverUrl, "https://t4.example/cover.webp");
+  assert.equal(detail.description, null);
+  assert.equal(detail.fields.pages.items[0].text, "164P");
+  assert.equal(detail.fields.category.items[0].text, "單行本／日語");
+  assert.equal(detail.fields.content.items[0].text, "標籤A");
+  assert.equal(detail.fields.uploader.items[0].text, "uploader1");
+  assert.ok(seenUAs.some((ua) => /iPhone/.test(ua)));
+
+  const gallery = await source.getGallery({ comicId: "417004" });
+  assert.equal(gallery.title, "Mobile Comic");
+  assert.equal(gallery.pages.length, 1);
+});
+
+test("WNACG mobile fallback collects paginated series chapters", async () => {
+  const chapterRequests = [];
+  const source = loadSource(true, null, {
+    http: {
+      async request({ url, headers }) {
+        if (url.includes("act=chapters")) {
+          chapterRequests.push(url);
+          return {
+            status: 200,
+            body: JSON.stringify({
+              code: 0,
+              page: 2,
+              total: 3,
+              list: [{ id: 300, idx: 3, name: "第三話標題" }],
+            }),
+          };
+        }
+        if (/Windows NT/.test(headers["User-Agent"] || "")) {
+          return { status: 200, body: "" };
+        }
+        return { status: 200, body: "mobile-series" };
+      },
+    },
+    html: {
+      async select(html, selector) {
+        if (html === "li-1") return [{ attributes: { title: "第1話《第一話》" } }];
+        if (html === "li-2") return [{ attributes: { title: "第2話《第二話》" } }];
+        if (html !== "mobile-series") return [];
+        const nodes = {
+          "#comicName": [{ text: "Mobile Series" }],
+          "#dv-ch-list": [{ text: "chapters" }],
+          "#dv-ch-more": [{ attributes: { "data-total": "3", "data-limit": "2" } }],
+          "#dv-ch-list > li[data-chid]": [
+            { attributes: { "data-chid": "100" }, text: "第 1 話", html: "li-1" },
+            { attributes: { "data-chid": "200" }, text: "第 2 話", html: "li-2" },
+          ],
+          'div.Introduct_Sub a[href*="albums-index-cate-"]': [{ text: "同人誌／漢化" }],
+          "div.Introduct_Sub span.date": [{ text: "3 話 · 收藏 99" }],
+        };
+        return nodes[selector] || [];
+      },
+    },
+  });
+  const detail = await source.getComic({ comicId: "416940" });
+  assert.equal(detail.title, "Mobile Series");
+  assert.equal(detail.readingMode, "chapters");
+  assert.equal(detail.fields.chapters.items[0].text, "3 話");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(detail.chapters)).map((c) => [c.id, c.title, c.order]),
+    [
+      ["100", "第1話《第一話》", 1],
+      ["200", "第2話《第二話》", 2],
+      ["300", "第3話《第三話標題》", 3],
+    ],
+  );
+  assert.equal(chapterRequests.length, 1);
+});
