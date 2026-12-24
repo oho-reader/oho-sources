@@ -1104,6 +1104,7 @@ defineSource({
       ...jmComic({...data, id}, host, "getComic"),
       likesCount: jmCount(data.likes),
       isLiked: jmFlag(data.liked) ?? false,
+      canUnlike: false,
       chapters: jmChapters(data, id),
     };
   },
@@ -1111,7 +1112,8 @@ defineSource({
     await jmRequireLogin();
     const id = jmId(comicId);
     if (typeof isLiked !== "boolean") throw jmError("invalidData", "无效的点赞状态");
-    // /like toggles; submit once, never replay even after an auth error.
+    if (!isLiked) throw jmError("unsupported", "JM 不支持取消点赞");
+    // /like is one-way; submit once, never replay even after an auth error.
     const result = jmObject(await jmRaw("/like", "id=" + id, undefined, undefined, undefined, diagnostic));
     if (Number(result.code) !== 200 || result.status === "error")
       throw jmError("requestFailed", String(result.msg || "JM 点赞操作失败"));

@@ -98,23 +98,26 @@ for (const value of [0, 12, "1.2万"]) {
   });
 }
 
-for (const isLiked of [true, false]) {
-  test(`JM toggles like once and returns confirmed state ${isLiked}`, async () => {
-    const requests = [];
-    const source = loadSource((url, body) => {
-      requests.push(url.pathname);
-      if (url.pathname === "/like") {
-        assert.equal(body, "id=123");
-        return {code: 200, status: "ok"};
-      }
-      assert.equal(url.pathname, "/album");
-      return {liked: isLiked ? "1" : "0", likes: isLiked ? "13" : "12"};
-    }, [["uid", "7"]]);
-    assert.deepEqual(plain(await source.setLike({comicId: "123", isLiked})),
-      {isLiked, likesCount: isLiked ? 13 : 12});
-    assert.deepEqual(requests, ["/like", "/album"]);
-  });
-}
+test("JM likes once and returns confirmed state", async () => {
+  const requests = [];
+  const source = loadSource((url, body) => {
+    requests.push(url.pathname);
+    if (url.pathname === "/like") {
+      assert.equal(body, "id=123");
+      return {code: 200, status: "ok"};
+    }
+    assert.equal(url.pathname, "/album");
+    return {liked: "1", likes: "13"};
+  }, [["uid", "7"]]);
+  assert.deepEqual(plain(await source.setLike({comicId: "123", isLiked: true})),
+    {isLiked: true, likesCount: 13});
+  assert.deepEqual(requests, ["/like", "/album"]);
+});
+
+test("JM rejects unlike without submitting a request", async () => {
+  const source = loadSource(() => { throw new Error("must not request"); }, [["uid", "7"]]);
+  await assert.rejects(source.setLike({comicId: "123", isLiked: false}), {code: "unsupported"});
+});
 
 test("JM like requires login without submitting a request", async () => {
   const source = loadSource(() => { throw new Error("must not request"); });
@@ -136,6 +139,7 @@ test("JM details expose current account like state", async () => {
   const source = loadSource(() => ({id: "123", name: "Comic", liked: "1", likes: "0"}));
   const result = await source.getComic({comicId: "123"});
   assert.equal(result.isLiked, true);
+  assert.equal(result.canUnlike, false);
   assert.equal(result.likesCount, 0);
 });
 
