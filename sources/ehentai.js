@@ -509,16 +509,24 @@ async function matchesRanking(html, comic, values) {
     const label = (await text(html, ".cn, .cs")).replace(/[\s-]/g, "").toLowerCase();
     if (!values.categories.some((value) => value.toLowerCase() === label)) return false;
   }
+  const comicRating =
+    comic.fields?.rating?.state === "value" ? comic.fields.rating.items?.[0] : undefined;
   if (
     values.minRating &&
     values.minRating !== "none" &&
-    (!comic.rating || comic.rating.value < Number(values.minRating))
+    (typeof comicRating?.value !== "number" || comicRating.value < Number(values.minRating))
   )
     return false;
+  const languageItems =
+    comic.fields?.language?.state === "value" ? comic.fields.language.items : [];
   if (
     values.language &&
     values.language !== "none" &&
-    !comic.tags.some((t) => t.group === "language" && t.name === values.language)
+    !languageItems.some(
+      (item) =>
+        (item.translation?.name || item.text || "").toLowerCase() ===
+        String(values.language).toLowerCase(),
+    )
   )
     return false;
   return true;

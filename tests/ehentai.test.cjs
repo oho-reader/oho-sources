@@ -180,3 +180,66 @@ test("E-Hentai detail informational fields keep content and navigation separate"
   const cached = JSON.parse(JSON.stringify(comic));
   assert.deepEqual(["author", "category"].flatMap(id => cached.fields[id].items.map(item => item.text)), ["Sample artist", "Manga"]);
 });
+
+test("E-Hentai ranking filters match comic.fields language, rating, and category", async () => {
+  let source;
+  const rows = {
+    row1: {
+      href: "https://e-hentai.org/g/101/aaaaaaaaaa/",
+      title: "Chinese High Rated",
+      category: "Doujinshi",
+      ratingStyle: "background-position:0px -1px",
+      tags: [{ attributes: { title: "language:chinese" }, text: "chinese" }],
+    },
+    row2: {
+      href: "https://e-hentai.org/g/102/bbbbbbbbbb/",
+      title: "Japanese High Rated",
+      category: "Doujinshi",
+      ratingStyle: "background-position:0px -1px",
+      tags: [{ attributes: { title: "language:japanese" }, text: "japanese" }],
+    },
+    row3: {
+      href: "https://e-hentai.org/g/103/cccccccccc/",
+      title: "Chinese Low Rated",
+      category: "Doujinshi",
+      ratingStyle: "background-position:-48px -1px",
+      tags: [{ attributes: { title: "language:chinese" }, text: "chinese" }],
+    },
+  };
+  runInNewContext(readFileSync(`${__dirname}/../sources/ehentai.js`, "utf8"), {
+    defineSource(value) { source = validateSource(value); },
+    oho: {
+      settings: { async get() { return null; } },
+      storage: { async get() { return null; } },
+      cookies: { async get() { return []; }, async set() {} },
+      crypto: {
+        async encode(v) { return v; },
+        async md5(v) { return v; },
+        async decode(v) { return "acct"; },
+      },
+      http: { async request() { return { status: 200, body: "ranking-page" }; } },
+      html: {
+        async select(html, selector) {
+          if (html === "ranking-page") {
+            if (selector.includes("table.itg")) return Object.keys(rows).map((k) => ({ html: k }));
+            return [];
+          }
+          const row = rows[html];
+          if (!row) return [];
+          if (selector === "a") return [{ attributes: { href: row.href }, text: row.title }];
+          if (selector === ".glink") return [{ text: row.title }];
+          if (selector === ".cn, .cs") return [{ text: row.category }];
+          if (selector === ".ir") return [{ attributes: { style: row.ratingStyle } }];
+          if (selector === "[title], #taglist a") return row.tags;
+          return [];
+        },
+      },
+    },
+  });
+
+  const page = await source.getList({
+    target: { kind: "ranking", period: "15" },
+    filters: { categories: ["Doujinshi"], minRating: "4", language: "chinese" },
+  });
+  assert.deepEqual(Array.from(page.items, (c) => c.id), ["101/aaaaaaaaaa"]);
+});
