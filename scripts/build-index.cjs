@@ -13,7 +13,7 @@ const REPO_METADATA = {
   formatVersion: 1,
   name: 'Oho Official Sources',
   description: 'Official comic sources for the Oho manga reader.',
-  homepage: 'https://github.com/windytiany/oho-sources',
+  homepage: 'https://github.com/oho-reader/oho-sources',
 };
 
 function requireNonEmptyString(value, field) {

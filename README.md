@@ -9,7 +9,7 @@ Use [oho.js](oho.js) for the API reference and [template.js](template.js) to dev
 Add this repository index URL in the Oho or Oho iOS **Source Repositories** screen to browse, install, and update sources remotely:
 
 ```text
-https://raw.githubusercontent.com/windytiany/oho-sources/main/index.json
+https://raw.githubusercontent.com/oho-reader/oho-sources/main/index.json
 ```
 
 After adding or updating scripts under `sources/`, regenerate `index.json`:
