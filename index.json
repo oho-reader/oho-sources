@@ -1,0 +1,76 @@
+{
+  "formatVersion": 1,
+  "name": "Oho Official Sources",
+  "description": "Official comic sources for the Oho manga reader.",
+  "homepage": "https://github.com/windytiany/oho-sources",
+  "sources": [
+    {
+      "id": "ehentai",
+      "name": "ehentai",
+      "version": "0.1.0",
+      "apiVersion": 1,
+      "description": "EH/EX gallery adapter; no content supplied",
+      "path": "sources/ehentai.js",
+      "size": 58258,
+      "sha256": "eca4cb3469a86ba9748eed75121a7db1d95eb7c04ad8fc3f478e5dfb773d86a9"
+    },
+    {
+      "id": "hitomi",
+      "name": "hitomi.la",
+      "version": "0.1.0",
+      "apiVersion": 1,
+      "description": "Hitomi gallery adapter; no content supplied",
+      "path": "sources/hitomi.js",
+      "size": 36201,
+      "sha256": "362e036cf518d840cb0e6e07c267c312177b9574a45054ef36b861a2ad8d65d7"
+    },
+    {
+      "id": "jm",
+      "name": "禁漫天堂",
+      "version": "0.1.0",
+      "apiVersion": 1,
+      "description": "JM 移动接口。仅提供阅读框架接入，不提供漫画内容。",
+      "path": "sources/jm.js",
+      "size": 50343,
+      "sha256": "a3776789da5041479fe67312d0151dc3abfdcf72d4ae1f6b64c7104e6071b6ae"
+    },
+    {
+      "id": "lanraragi",
+      "name": "LANraragi",
+      "version": "0.1.0",
+      "apiVersion": 1,
+      "description": "连接自建 LANraragi，支持 Tankoubon、文件内 TOC 章节及按文件分组阅读和下载。",
+      "path": "sources/lanraragi.js",
+      "size": 28346,
+      "sha256": "372c08632161a3b11747c9289d38f2a2b22cc677565c90798c15242b8e817487"
+    },
+    {
+      "id": "nhentai",
+      "name": "nhentai",
+      "version": "0.1.0",
+      "apiVersion": 1,
+      "description": "nhentai gallery adapter; no content supplied",
+      "path": "sources/nhentai.js",
+      "size": 37293,
+      "sha256": "87d1e8ac940c7bbd2c80aa43a638fd424962b763958ce6f3644b5d997f804352"
+    },
+    {
+      "id": "picacg",
+      "name": "Picacg",
+      "version": "0.1.0",
+      "apiVersion": 1,
+      "path": "sources/picacg.js",
+      "size": 29753,
+      "sha256": "61d189f6bdc81af3d5576d02fe6b8d9c82a2d73913c9aae458965709985f8751"
+    },
+    {
+      "id": "wnacg",
+      "name": "紳士漫畫",
+      "version": "0.1.0",
+      "apiVersion": 1,
+      "path": "sources/wnacg.js",
+      "size": 44905,
+      "sha256": "13d06c4852d696926a321c9809bd9e7ec1944a05e14c9ea5a15fb770e5d27039"
+    }
+  ]
+}

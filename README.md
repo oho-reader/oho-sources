@@ -4,6 +4,22 @@ Comic sources for the Oho manga reader.
 
 Use [oho.js](oho.js) for the API reference and [template.js](template.js) to develop a new source. Place source scripts in `sources/`.
 
+## Remote repository
+
+Add this repository index URL in the Oho or Oho iOS **Source Repositories** screen to browse, install, and update sources remotely:
+
+```text
+https://raw.githubusercontent.com/windytiany/oho-sources/main/index.json
+```
+
+After adding or updating scripts under `sources/`, regenerate `index.json`:
+
+```sh
+node scripts/build-index.cjs
+```
+
+Third-party repositories can host any static `index.json` (`formatVersion: 1`) alongside relative `.js` paths with matching `size`, lowercase `sha256`, and `@oho-source` manifest fields (`id`, `name`, `version`, `apiVersion`).
+
 ## Memory budgets
 
 The adapters keep source-private working-set limits below the runtime heap limit. Oversized collections fail with `limitExceeded`; they are never silently truncated. Byte budgets are conservative estimates (UTF-16 strings/JSON plus descriptor overhead), not measurements of the engine heap.
